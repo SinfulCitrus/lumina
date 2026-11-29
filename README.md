@@ -1,6 +1,6 @@
 # Lumina Media Server
 
-A self-hosted, Jellyfin-like LAN media server built with **.NET 11 (ASP.NET Core + EF Core SQLite + SignalR)**, **React + TypeScript + Tailwind CSS**, a **hybrid GPU upscaling & transcoding pipeline** (**FFmpeg NVENC + Real-ESRGAN NCNN Vulkan**), an optional **AI Smart Classifier** (`llama.cpp` + Qwen 2.5 3B), a **Security-First Downloads Hub**, and **Distributed GPU Compute (`Lumina.Compute`)**.
+A self-hosted LAN media server built with **.NET 11 (ASP.NET Core + EF Core SQLite + SignalR)**, **React + TypeScript + Tailwind CSS**, a **hybrid GPU upscaling & transcoding pipeline** (**FFmpeg NVENC + Real-ESRGAN NCNN Vulkan**), an optional **AI Smart Classifier** (`llama.cpp` + Qwen 2.5 3B), a **Security-First Downloads Hub**, and **Distributed GPU Compute (`Lumina.Compute`)**.
 
 ## One-Command Bootstrap (Recommended)
 
