@@ -1,0 +1,35 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.db
+*.db-wal
+*.db-shm
+
+# Node / Web
+web/node_modules/
+web/dist/
+server/Lumina.Server/wwwroot/
+
+# Tools & Runtime Data
+tools/
+data/
+compute-data/
+compute-config.json
+upscaled/
+cache/
+dist/
+.dotnet/
+*.log
+
+# Android
+android-tv/.gradle/
+android-tv/build/
+android-tv/app/build/
+android-tv/local.properties
+android-tv/.idea/
+
+# OS
+.DS_Store
+Thumbs.db

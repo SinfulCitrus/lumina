@@ -1,0 +1,60 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --lumina-bg: #0b0d12;
+  --lumina-surface: #141822;
+  --lumina-card: #1b2030;
+}
+
+html.theme-oled {
+  --lumina-bg: #000000;
+  --lumina-surface: #09090b;
+  --lumina-card: #111115;
+}
+
+html.theme-crimson {
+  --lumina-bg: #0f090c;
+  --lumina-surface: #1b1016;
+  --lumina-card: #261620;
+}
+
+html.theme-emerald {
+  --lumina-bg: #070e0c;
+  --lumina-surface: #0f1c18;
+  --lumina-card: #162822;
+}
+
+.bg-obsidian {
+  background-color: var(--lumina-bg) !important;
+}
+.bg-surface {
+  background-color: var(--lumina-surface) !important;
+}
+.bg-card {
+  background-color: var(--lumina-card) !important;
+}
+
+/* 10-foot / TV D-pad & keyboard focus ring */
+:focus-visible {
+  outline: 2px solid #818cf8;
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+
+/* Subtle cinema scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--lumina-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: #272e42;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4766;
+}

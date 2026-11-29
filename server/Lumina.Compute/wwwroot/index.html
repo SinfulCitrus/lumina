@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina.Compute — GPU Compute Node</title>
+  <style>
+    :root { --bg:#0b0d12; --surface:#141822; --card:#1b2030; --border:rgba(255,255,255,0.09); --accent:#6366f1; --green:#10b981; --amber:#f59e0b; --text:#e2e8f0; --muted:#94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); min-height:100vh; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
+    .header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; margin-bottom:24px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:40px; height:40px; border-radius:12px; background:linear-gradient(135deg,#6366f1,#d946ef); display:flex; align-items:center; justify-content:center; font-weight:800; color:#fff; }
+    .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(255,255,255,0.08); }
+    .pill.ok { background:rgba(16,185,129,0.18); color:#6ee7b7; }
+    .pill.warn { background:rgba(245,158,11,0.18); color:#fcd34d; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px; margin-bottom:20px; }
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px; }
+    h2 { margin:0 0 12px; font-size:15px; font-weight:700; color:#fff; display:flex; align-items:center; justify-content:space-between; }
+    .muted { color:var(--muted); font-size:12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .bar { height:8px; background:rgba(255,255,255,0.08); border-radius:999px; overflow:hidden; margin-top:6px; }
+    .bar > div { height:100%; background:linear-gradient(90deg,#6366f1,#10b981); transition:width .35s; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; font-size:12px; }
+    input, select { background:#0b0d12; border:1px solid var(--border); color:#fff; border-radius:10px; padding:8px 10px; font-size:12px; }
+    button { cursor:pointer; border:0; border-radius:10px; padding:8px 14px; font-size:12px; font-weight:600; color:#fff; background:var(--accent); }
+    button.sec { background:rgba(255,255,255,0.1); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    .job { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px; margin-top:10px; font-size:12px; }
+    code.keybox { display:block; background:#0b0d12; border:1px solid var(--border); padding:10px 12px; border-radius:10px; font-size:12px; word-break:break-all; color:#6ee7b7; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="brand">
+        <div class="logo">L</div>
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#fff;">Lumina.Compute <span id="nodeName" class="muted" style="font-weight:500;"></span></div>
+          <div class="muted">Standalone LAN GPU Compute Node · Upscaling, HLS Transcoding & AI Classifier</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="statePill" class="pill ok">Ready</span>
+        <button id="pauseBtn" class="sec" onclick="togglePause()">Pause Node</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2><span>GPU Telemetry</span><span id="gpuName" class="muted">Probing...</span></h2>
+        <div class="row"><span>GPU Utilization</span><strong id="gpuUtil">—</strong></div>
+        <div class="bar"><div id="gpuBar" style="width:0%"></div></div>
+        <div class="row"><span>VRAM Usage</span><strong id="vramText">—</strong></div>
+        <div class="bar"><div id="vramBar" style="width:0%"></div></div>
+        <div class="row"><span>Temperature</span><strong id="tempText">—</strong></div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;" id="caps"></div>
+      </div>
+
+      <div class="card">
+        <h2><span>Lumina Pairing</span><button class="sec" onclick="rotateKey()">Rotate Key</button></h2>
+        <div class="muted" style="margin-bottom:8px;">Paste this URL and Pairing Key into <strong>Lumina Settings → GPU Compute Nodes</strong> (or click Scan LAN there):</div>
+        <div id="lanUrl" class="mono" style="font-size:12px;color:#93c5fd;margin-bottom:8px;"></div>
+        <code id="pairKey" class="keybox">Loading...</code>
+        <div class="row" style="margin-top:10px;">
+          <button onclick="copyKey()">Copy Pairing Key</button>
+          <span id="copyMsg" class="muted"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2><span>Node Policy & Workloads</span><button onclick="savePolicy()">Save Policy</button></h2>
+        <div class="row"><label>Node Name</label><input id="inName" style="width:180px;" /></div>
+        <div class="row"><label>Gaming Auto-Pause (GPU ≥ %)</label><div style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="chkGaming" /><input type="number" id="inThresh" min="10" max="95" style="width:70px;" /></div></div>
+        <div class="row"><label>Workloads</label>
+          <div style="display:flex;gap:10px;">
+            <label><input type="checkbox" id="wUp" /> Upscale</label>
+            <label><input type="checkbox" id="wHls" /> HLS</label>
+            <label><input type="checkbox" id="wSlm" /> SLM</label>
+          </div>
+        </div>
+        <div class="row"><label>Quiet Hours</label><div style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="chkSched" /><input type="time" id="inStart" /><input type="time" id="inEnd" /></div></div>
+      </div>
+
+      <div class="card">
+        <h2>Standalone Ad-Hoc Video Upscaler</h2>
+        <div class="muted" style="margin-bottom:10px;">Upscale any local video clip directly on this GPU without Lumina Media Server:</div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <input type="file" id="adFile" accept="video/*" />
+          <select id="adPreset"></select>
+          <button id="adBtn" onclick="startStandalone()">Upscale on This GPU</button>
+          <div id="adMsg" class="muted"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span>Active & Recent GPU Jobs</span><span id="jobCount" class="muted">0 jobs</span></h2>
+      <div id="jobsList" class="muted">No jobs queued yet.</div>
+    </div>
+  </div>
+
+  <script>
+    let state = null;
+    async function load() {
+      const r = await fetch('/api/v1/dashboard/state');
+      if (!r.ok) return;
+      state = await r.json();
+      const { config: c, gpu, jobs, presets, lanUrls, activeStateReason, gamingPaused } = state;
+      document.getElementById('nodeName').textContent = `· ${c.nodeName}`;
+      const pill = document.getElementById('statePill');
+      pill.textContent = activeStateReason;
+      pill.className = 'pill ' + (c.isPaused || gamingPaused ? 'warn' : 'ok');
+      document.getElementById('pauseBtn').textContent = c.isPaused ? 'Resume Node' : 'Pause Node';
+
+      document.getElementById('gpuName').textContent = gpu.gpuName || 'CPU Fallback';
+      document.getElementById('gpuUtil').textContent = gpu.gpuUtilizationPercent != null ? `${gpu.gpuUtilizationPercent}%` : 'N/A';
+      document.getElementById('gpuBar').style.width = `${gpu.gpuUtilizationPercent || 0}%`;
+      const vUsed = gpu.vramUsedMb || 0, vTot = gpu.vramTotalMb || 1;
+      document.getElementById('vramText').textContent = gpu.vramTotalMb ? `${vUsed} / ${vTot} MB` : 'N/A';
+      document.getElementById('vramBar').style.width = `${gpu.vramTotalMb ? Math.round((vUsed / vTot) * 100) : 0}%`;
+      document.getElementById('tempText').textContent = gpu.temperatureC != null ? `${gpu.temperatureC}°C` : 'N/A';
+
+      document.getElementById('caps').innerHTML = [
+        ['NVENC', gpu.nvencAvailable],
+        ['Real-ESRGAN', gpu.realEsrganAvailable],
+        ['SLM Classifier', gpu.slmAvailable]
+      ].map(([n, ok]) => `<span class="pill ${ok ? 'ok' : ''}">${n}: ${ok ? 'Ready' : 'Off'}</span>`).join('');
+
+      document.getElementById('lanUrl').textContent = (lanUrls && lanUrls[0]) || window.location.origin;
+      document.getElementById('pairKey').textContent = c.pairingKey;
+
+      if (!document.activeElement || document.activeElement.tagName !== 'INPUT') {
+        document.getElementById('inName').value = c.nodeName;
+        document.getElementById('chkGaming').checked = c.pauseWhenGpuBusy;
+        document.getElementById('inThresh').value = c.gpuBusyThresholdPercent;
+        document.getElementById('wUp').checked = c.enableUpscaling;
+        document.getElementById('wHls').checked = c.enableHlsTranscoding;
+        document.getElementById('wSlm').checked = c.enableSlm;
+        document.getElementById('chkSched').checked = c.scheduleEnabled;
+        document.getElementById('inStart').value = c.scheduleStart;
+        document.getElementById('inEnd').value = c.scheduleEnd;
+      }
+
+      const sel = document.getElementById('adPreset');
+      if (sel.options.length === 0) {
+        sel.innerHTML = presets.filter(p => p.available).map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+      }
+
+      document.getElementById('jobCount').textContent = `${jobs.length} job(s)`;
+      document.getElementById('jobsList').innerHTML = jobs.length === 0 ? '<div class="muted">No jobs queued yet.</div>' : jobs.map(j => `
+        <div class="job">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong>${j.title}</strong>
+            <span>${j.status} · ${Math.round(j.progressPercent)}% ${j.fps ? `(${j.fps} fps)` : ''}</span>
+          </div>
+          <div class="bar"><div style="width:${j.progressPercent}%"></div></div>
+          <div style="display:flex;justify-content:space-between;margin-top:6px;">
+            <span class="muted">${j.errorMessage || j.stage}</span>
+            ${j.downloadUrl ? `<a href="${j.downloadUrl}" style="color:#6ee7b7;font-weight:700;">Download MP4</a>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+    async function togglePause() {
+      await fetch('/api/v1/dashboard/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ isPaused: !state.config.isPaused }) });
+      load();
+    }
+    async function savePolicy() {
+      await fetch('/api/v1/dashboard/config', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          nodeName: document.getElementById('inName').value,
+          pauseWhenGpuBusy: document.getElementById('chkGaming').checked,
+          gpuBusyThresholdPercent: Number(document.getElementById('inThresh').value),
+          enableUpscaling: document.getElementById('wUp').checked,
+          enableHlsTranscoding: document.getElementById('wHls').checked,
+          enableSlm: document.getElementById('wSlm').checked,
+          scheduleEnabled: document.getElementById('chkSched').checked,
+          scheduleStart: document.getElementById('inStart').value,
+          scheduleEnd: document.getElementById('inEnd').value
+        })
+      });
+      load();
+    }
+    async function rotateKey() {
+      if (!confirm('Rotate Pairing Key? Paired Lumina servers will need the new key.')) return;
+      await fetch('/api/v1/dashboard/rotate-key', { method:'POST' });
+      load();
+    }
+    function copyKey() {
+      navigator.clipboard.writeText(document.getElementById('pairKey').textContent);
+      document.getElementById('copyMsg').textContent = 'Copied!';
+      setTimeout(() => document.getElementById('copyMsg').textContent = '', 2000);
+    }
+    async function startStandalone() {
+      const f = document.getElementById('adFile').files[0];
+      if (!f) return alert('Choose a video file first.');
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('presetId', document.getElementById('adPreset').value);
+      document.getElementById('adBtn').disabled = true;
+      document.getElementById('adMsg').textContent = 'Uploading & queueing...';
+      try {
+        const r = await fetch('/api/v1/dashboard/standalone/upscale', { method:'POST', body: fd });
+        document.getElementById('adMsg').textContent = r.ok ? 'Queued on GPU!' : 'Failed to start job';
+      } finally {
+        document.getElementById('adBtn').disabled = false;
+        load();
+      }
+    }
+    load();
+    setInterval(load, 2500);
+  </script>
+</body>
+</html>
