@@ -3,6 +3,7 @@ using System.Text.Json;
 using Lumina.Server.Data;
 using Lumina.Server.DTOs;
 using Lumina.Server.Services;
+using Lumina.Server.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.StaticFiles;
@@ -12,15 +13,20 @@ namespace Lumina.Server.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/v1/stream")]
-public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, SettingsService settings) : ControllerBase
+public class StreamController(
+    LuminaDbContext db,
+    HlsTranscodeManager hls,
+    SettingsService settings,
+    StorageAccessService storageAccess,
+    StorageNodeRegistry storageRegistry) : ControllerBase
 {
     private static readonly FileExtensionContentTypeProvider MimeProvider = new();
 
     [HttpGet("{versionId:guid}/direct")]
-    public async Task<IActionResult> DirectPlay(Guid versionId)
+    public async Task<IActionResult> DirectPlay(Guid versionId, CancellationToken ct)
     {
-        var version = await db.MediaVersions.FindAsync(versionId);
-        if (version is null || !System.IO.File.Exists(version.FilePath))
+        var version = await db.MediaVersions.FindAsync([versionId], ct);
+        if (version is null)
             return NotFound();
 
         if (!MimeProvider.TryGetContentType(version.FilePath, out var contentType))
@@ -34,6 +40,25 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
             };
         }
 
+        if (version.StorageNodeId.HasValue)
+        {
+            var (_, _, directRedirect) = await storageRegistry.GetClusterSettingsAsync(ct);
+            if (directRedirect)
+            {
+                if (!await storageAccess.ExistsAsync(version.StorageNodeId, version.FilePath, ct))
+                    return NotFound();
+                var signedUrl = await storageAccess.BuildSignedReadUrlAsync(
+                    version.StorageNodeId.Value, version.FilePath, TimeSpan.FromHours(6), ct);
+                return Redirect(signedUrl);
+            }
+
+            await storageAccess.ProxyFileStreamAsync(version.StorageNodeId.Value, version.FilePath, HttpContext, contentType, ct);
+            return new EmptyResult();
+        }
+
+        if (!System.IO.File.Exists(version.FilePath))
+            return NotFound();
+
         return PhysicalFile(version.FilePath, contentType, enableRangeProcessing: true);
     }
 
@@ -45,11 +70,12 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
         CancellationToken ct = default)
     {
         var version = await db.MediaVersions.FindAsync([versionId], ct);
-        if (version is null || !System.IO.File.Exists(version.FilePath))
+        if (version is null || !await storageAccess.ExistsAsync(version.StorageNodeId, version.FilePath, ct))
             return NotFound();
 
         var reqBase = $"{Request.Scheme}://{Request.Host}";
-        var session = await hls.GetOrStartSessionAsync(versionId, version.FilePath, quality, audioTrack, ct, reqBase);
+        var session = await hls.GetOrStartSessionAsync(
+            versionId, version.FilePath, quality, audioTrack, ct, reqBase, version.StorageNodeId);
 
         string rawPlaylist;
         if (session.RemoteNodeBaseUrl is not null)
@@ -103,7 +129,7 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
     public async Task<IActionResult> GetSubtitleVtt(Guid versionId, int trackIndex, CancellationToken ct)
     {
         var version = await db.MediaVersions.FindAsync([versionId], ct);
-        if (version is null || !System.IO.File.Exists(version.FilePath))
+        if (version is null)
             return NotFound();
 
         List<SubtitleTrackDto> subs;
@@ -123,8 +149,11 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
             return res.ExitCode == 0 ? Content(res.StdOut, "text/vtt") : StatusCode(500);
         }
 
-        var embedded = await ProcessRunner.RunCaptureAsync(cfg.FfmpegPath, $"-i \"{version.FilePath}\" -map 0:s:{track.Index} -f webvtt pipe:1", TimeSpan.FromSeconds(30), cancellationToken: ct);
-        return embedded.ExitCode == 0 ? Content(embedded.StdOut, "text/vtt") : StatusCode(500);
+        if (!await storageAccess.ExistsAsync(version.StorageNodeId, version.FilePath, ct))
+            return NotFound();
+
+        var vtt = await storageAccess.ExtractSubtitleVttAsync(version.StorageNodeId, version.FilePath, track, ct);
+        return vtt is not null ? Content(vtt, "text/vtt") : StatusCode(500);
     }
 
     /// <summary>
@@ -183,7 +212,7 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
     public async Task<ActionResult<object>> GetStoryboardMeta(Guid versionId, CancellationToken ct)
     {
         var version = await db.MediaVersions.FindAsync([versionId], ct);
-        if (version is null || !System.IO.File.Exists(version.FilePath)) return NotFound();
+        if (version is null || !await storageAccess.ExistsAsync(version.StorageNodeId, version.FilePath, ct)) return NotFound();
 
         var item = await db.MediaItems.FindAsync([version.MediaItemId], ct);
         var duration = Math.Max(10, item?.DurationSeconds ?? 60);
@@ -203,12 +232,8 @@ public class StreamController(LuminaDbContext db, HlsTranscodeManager hls, Setti
         {
             try
             {
-                var cfg = await settings.GetSettingsAsync();
-                var fpsVal = (1.0 / interval).ToString("F5", System.Globalization.CultureInfo.InvariantCulture);
-                // -skip_frame nokey decodes keyframes only (~50x faster on 1-2h videos!)
-                var args = $"-y -skip_frame nokey -i \"{version.FilePath}\" -vf \"fps={fpsVal},scale={tileW}:{tileH}:force_original_aspect_ratio=decrease,pad={tileW}:{tileH}:(ow-iw)/2:(oh-ih)/2,tile={cols}x{rows}\" -vsync vfr -frames:v 1 -q:v 5 \"{spritePath}\"";
-                var res = await ProcessRunner.RunCaptureAsync(cfg.FfmpegPath, args, TimeSpan.FromSeconds(45), cancellationToken: ct);
-                if (res.ExitCode != 0 || !System.IO.File.Exists(spritePath))
+                var ok = await storageAccess.GenerateStoryboardToFileAsync(version.StorageNodeId, version.FilePath, duration, spritePath, ct);
+                if (!ok || !System.IO.File.Exists(spritePath))
                     return StatusCode(503, new { error = "Storyboard unavailable for this file." });
             }
             catch (OperationCanceledException)

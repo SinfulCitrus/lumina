@@ -23,24 +23,35 @@ public class RemoteComputeClient(
         int sourceHeight,
         double frameRate,
         Action<ComputeUpscaleProgressDto> onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? directSourceUrl = null,
+        string? directPushUrl = null)
     {
         var serverBase = await registry.ResolveServerUrlForNodeAsync(node.BaseUrl);
         var pullToken = tokens.CreateToken(sourceVersionId, "pull", TimeSpan.FromHours(6));
         var pushToken = tokens.CreateToken(jobId, "push", TimeSpan.FromHours(6));
         var progToken = tokens.CreateToken(jobId, "progress", TimeSpan.FromHours(6));
 
-        var mappedSource = ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings);
-        var mappedOutput = ComputeScheduleHelper.ResolveMappedPath(expectedOutputPath, node.PathMappings);
+        var mappedSource = directSourceUrl is null
+            ? ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings)
+            : null;
+        var mappedOutput = directPushUrl is null
+            ? ComputeScheduleHelper.ResolveMappedPath(expectedOutputPath, node.PathMappings)
+            : null;
+
+        var effectiveSourceUrl = directSourceUrl
+            ?? $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}";
+        var effectivePushUrl = directPushUrl
+            ?? (mappedOutput is null
+                ? $"{serverBase}/api/v1/compute/transfer/push/{jobId}?token={Uri.EscapeDataString(pushToken)}"
+                : null);
 
         var req = new ComputeUpscaleJobRequest(
             JobId: jobId,
             PresetId: presetId,
-            SourceUrl: $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}",
+            SourceUrl: effectiveSourceUrl,
             SourceMappedPath: mappedSource,
-            UploadResultUrl: mappedOutput is null
-                ? $"{serverBase}/api/v1/compute/transfer/push/{jobId}?token={Uri.EscapeDataString(pushToken)}"
-                : null,
+            UploadResultUrl: effectivePushUrl,
             MappedOutputPath: mappedOutput,
             DurationSeconds: durationSeconds,
             SourceWidth: sourceWidth,
@@ -48,7 +59,7 @@ public class RemoteComputeClient(
             FrameRate: frameRate,
             ProgressCallbackUrl: $"{serverBase}/api/v1/compute/transfer/progress/{jobId}?token={Uri.EscapeDataString(progToken)}");
 
-        var pushWaiter = registry.RegisterPushWaiter(jobId);
+        var pushWaiter = directPushUrl is null ? registry.RegisterPushWaiter(jobId) : null;
         registry.RegisterProgressCallback(jobId, onProgress);
 
         try
@@ -69,7 +80,7 @@ public class RemoteComputeClient(
             int consecutivePollFailures = 0;
             while (!ct.IsCancellationRequested)
             {
-                if (pushWaiter.Task.IsCompletedSuccessfully)
+                if (pushWaiter is not null && pushWaiter.Task.IsCompletedSuccessfully)
                 {
                     var pushed = await pushWaiter.Task;
                     return pushed.FilePath;
@@ -90,15 +101,20 @@ public class RemoteComputeClient(
                             onProgress(status);
                             if (status.Status == "Completed")
                             {
+                                if (directPushUrl is not null)
+                                    return expectedOutputPath;
                                 if (mappedOutput is not null && File.Exists(expectedOutputPath))
                                     return expectedOutputPath;
-                                if (pushWaiter.Task.IsCompletedSuccessfully)
+                                if (pushWaiter is not null && pushWaiter.Task.IsCompletedSuccessfully)
                                     return (await pushWaiter.Task).FilePath;
 
                                 // Wait briefly for push upload stream to finish writing
-                                var waitDone = await Task.WhenAny(pushWaiter.Task, Task.Delay(TimeSpan.FromSeconds(15), ct));
-                                if (waitDone == pushWaiter.Task && pushWaiter.Task.IsCompletedSuccessfully)
-                                    return (await pushWaiter.Task).FilePath;
+                                if (pushWaiter is not null)
+                                {
+                                    var waitDone = await Task.WhenAny(pushWaiter.Task, Task.Delay(TimeSpan.FromSeconds(15), ct));
+                                    if (waitDone == pushWaiter.Task && pushWaiter.Task.IsCompletedSuccessfully)
+                                        return (await pushWaiter.Task).FilePath;
+                                }
                             }
                             else if (status.Status == "Failed")
                             {
@@ -142,7 +158,8 @@ public class RemoteComputeClient(
                 }
                 catch { }
             }
-            registry.UnregisterPushWaiter(jobId);
+            if (pushWaiter is not null)
+                registry.UnregisterPushWaiter(jobId);
             registry.UnregisterProgressCallback(jobId);
         }
     }
@@ -158,15 +175,18 @@ public class RemoteComputeClient(
         int height,
         double fps,
         string? requestBaseUrl,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? directSourceUrl = null)
     {
         var serverBase = await registry.ResolveServerUrlForNodeAsync(node.BaseUrl, requestBaseUrl);
         var pullToken = tokens.CreateToken(sourceVersionId, "pull", TimeSpan.FromMinutes(15));
-        var mapped = ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings);
+        var mapped = directSourceUrl is null
+            ? ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings)
+            : null;
 
         var body = new ComputePreviewRequest(
             PresetId: presetId,
-            SourceUrl: $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}",
+            SourceUrl: directSourceUrl ?? $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}",
             SourceMappedPath: mapped,
             StartSeconds: startSeconds,
             DurationSeconds: durationSeconds,
@@ -195,15 +215,18 @@ public class RemoteComputeClient(
         string quality,
         int audioTrackIndex,
         string? requestBaseUrl,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? directSourceUrl = null)
     {
         var serverBase = await registry.ResolveServerUrlForNodeAsync(node.BaseUrl, requestBaseUrl);
         var pullToken = tokens.CreateToken(sourceVersionId, "pull", TimeSpan.FromHours(6));
-        var mapped = ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings);
+        var mapped = directSourceUrl is null
+            ? ComputeScheduleHelper.ResolveMappedPath(sourceFilePath, node.PathMappings)
+            : null;
 
         var body = new ComputeHlsStartRequest(
             SessionId: sessionId,
-            SourceUrl: $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}",
+            SourceUrl: directSourceUrl ?? $"{serverBase}/api/v1/compute/transfer/pull/{sourceVersionId}?token={Uri.EscapeDataString(pullToken)}",
             SourceMappedPath: mapped,
             Quality: quality,
             AudioTrackIndex: audioTrackIndex);

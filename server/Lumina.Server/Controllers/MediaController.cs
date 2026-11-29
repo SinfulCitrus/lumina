@@ -5,6 +5,7 @@ using Lumina.Server.DTOs;
 using Lumina.Server.Extensions;
 using Lumina.Server.Models;
 using Lumina.Server.Services;
+using Lumina.Server.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +15,11 @@ namespace Lumina.Server.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/v1/media")]
-public class MediaController(LuminaDbContext db, FfprobeService ffprobe, SettingsService settings) : ControllerBase
+public class MediaController(
+    LuminaDbContext db,
+    SettingsService settings,
+    StorageAccessService storageAccess,
+    StorageNodeRegistry storageRegistry) : ControllerBase
 {
     private Guid GetUserId() => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
@@ -384,7 +389,7 @@ public class MediaController(LuminaDbContext db, FfprobeService ffprobe, Setting
                 .FirstOrDefaultAsync();
         }
 
-        return Ok(item.ToDetail(progress, nextEpisodeId));
+        return Ok(item.ToDetail(progress, nextEpisodeId, storageRegistry.GetNodeName));
     }
 
     [HttpPost("items/{id:guid}/progress")]
@@ -449,8 +454,7 @@ public class MediaController(LuminaDbContext db, FfprobeService ffprobe, Setting
 
         try
         {
-            if (System.IO.File.Exists(version.FilePath))
-                System.IO.File.Delete(version.FilePath);
+            await storageAccess.DeleteFileAsync(version.StorageNodeId, version.FilePath);
         }
         catch { }
 
@@ -512,14 +516,10 @@ public class MediaController(LuminaDbContext db, FfprobeService ffprobe, Setting
     {
         var item = await db.MediaItems.Include(m => m.Versions).FirstOrDefaultAsync(m => m.Id == id, ct);
         var ver = item?.Versions.FirstOrDefault(v => v.IsOriginal) ?? item?.Versions.FirstOrDefault();
-        if (item is null || ver is null || !System.IO.File.Exists(ver.FilePath)) return NotFound();
+        if (item is null || ver is null || !await storageAccess.ExistsAsync(ver.StorageNodeId, ver.FilePath, ct)) return NotFound();
 
-        var tempFile = Path.Combine(Path.GetTempPath(), $"lumina_fp_{id:N}_{(int)ts}.jpg");
-        var extracted = await ffprobe.ExtractFrameAtTimestampAsync(ver.FilePath, ts, tempFile, width: 480, ct);
-        if (extracted is null || !System.IO.File.Exists(extracted)) return StatusCode(500);
-
-        var bytes = await System.IO.File.ReadAllBytesAsync(extracted, ct);
-        try { System.IO.File.Delete(extracted); } catch { }
+        var bytes = await storageAccess.ExtractFrameBytesAsync(ver.StorageNodeId, ver.FilePath, ts, width: 480, ct);
+        if (bytes is null) return StatusCode(500);
         return File(bytes, "image/jpeg");
     }
 
@@ -532,18 +532,20 @@ public class MediaController(LuminaDbContext db, FfprobeService ffprobe, Setting
     {
         var item = await db.MediaItems.Include(m => m.Versions).Include(m => m.Series).FirstOrDefaultAsync(m => m.Id == id, ct);
         var ver = item?.Versions.FirstOrDefault(v => v.IsOriginal) ?? item?.Versions.FirstOrDefault();
-        if (item is null || ver is null || !System.IO.File.Exists(ver.FilePath)) return NotFound();
+        if (item is null || ver is null || !await storageAccess.ExistsAsync(ver.StorageNodeId, ver.FilePath, ct)) return NotFound();
 
         var dest = Path.Combine(settings.ImagesDir, $"{item.Id}_custom_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.jpg");
-        var extracted = await ffprobe.ExtractFrameAtTimestampAsync(ver.FilePath, req.TimestampSeconds, dest, width: 1280, ct);
-        if (extracted is null) return StatusCode(500, new { error = "Could not extract frame." });
+        var bytes = await storageAccess.ExtractFrameBytesAsync(ver.StorageNodeId, ver.FilePath, req.TimestampSeconds, width: 1280, ct);
+        if (bytes is null) return StatusCode(500, new { error = "Could not extract frame." });
+        Directory.CreateDirectory(settings.ImagesDir);
+        await System.IO.File.WriteAllBytesAsync(dest, bytes, ct);
 
-        item.PosterPath = extracted;
-        item.BackdropPath = extracted;
+        item.PosterPath = dest;
+        item.BackdropPath = dest;
         if (req.ApplyToSeries && item.Series is not null)
         {
-            item.Series.PosterPath = extracted;
-            item.Series.BackdropPath = extracted;
+            item.Series.PosterPath = dest;
+            item.Series.BackdropPath = dest;
         }
         await db.SaveChangesAsync(ct);
         return Ok(new { posterUrl = $"/api/v1/media/images/item/{item.Id}/poster?v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}" });

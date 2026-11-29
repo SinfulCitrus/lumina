@@ -27,7 +27,8 @@ public class ComputeKeyMiddleware(RequestDelegate next, NodeConfigService config
         }
         else if (path.StartsWithSegments("/api/v1/dashboard"))
         {
-            var supplied = context.Request.Headers["X-Compute-Key"].FirstOrDefault();
+            var supplied = context.Request.Headers["X-Compute-Key"].FirstOrDefault()
+                           ?? context.Request.Query["computeKey"].FirstOrDefault();
             var remoteIp = context.Connection.RemoteIpAddress;
             var isLoopback = remoteIp is null || IPAddress.IsLoopback(remoteIp);
 

@@ -19,6 +19,7 @@ import { api, formatBytes } from '../api';
 import { getPlaybackPrefs, savePlaybackPrefs, type PlaybackPreferences, type SubtitleSizePref } from '../playbackPrefs';
 import { DownloadSettingsSection } from '../components/DownloadSettingsSection';
 import { ComputeNodesSection } from '../components/ComputeNodesSection';
+import { StorageNodesSection } from '../components/StorageNodesSection';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
 import type {
@@ -26,6 +27,7 @@ import type {
   LibraryDto,
   LibraryType,
   SettingsDto,
+  StorageNodeDto,
   SystemInfoDto,
   UpscalePresetDto,
   UserDto,
@@ -45,6 +47,8 @@ export const SettingsPage: React.FC = () => {
   // New library form
   const [libName, setLibName] = useState('');
   const [libPath, setLibPath] = useState('');
+  const [libStorageNodeId, setLibStorageNodeId] = useState('');
+  const [storageNodes, setStorageNodes] = useState<StorageNodeDto[]>([]);
   const [libType, setLibType] = useState<LibraryType>('Movies');
   const [libAutoUpscale, setLibAutoUpscale] = useState(false);
   const [libPreset, setLibPreset] = useState('nvenc-fast-1080p');
@@ -71,6 +75,7 @@ export const SettingsPage: React.FC = () => {
     { id: 'insights', label: 'Watch & GPU Insights', show: Boolean(stats) },
     { id: 'libraries', label: 'Media Libraries', show: Boolean(user?.isAdmin) },
     { id: 'server', label: 'Server & GPU', show: Boolean(user?.isAdmin && settings) },
+    { id: 'storage', label: 'Storage Nodes', show: Boolean(user?.isAdmin) },
     { id: 'compute', label: 'GPU Compute Nodes', show: Boolean(user?.isAdmin) },
     { id: 'slm', label: 'AI Smart Classifier', show: Boolean(user?.isAdmin && settings) },
     { id: 'downloads', label: 'Downloads & VPN', show: Boolean(user?.isAdmin) },
@@ -78,7 +83,7 @@ export const SettingsPage: React.FC = () => {
   ].filter((s) => s.show);
 
   useEffect(() => {
-    const ids = ['lan', 'playback', 'insights', 'libraries', 'server', 'compute', 'slm', 'downloads', 'profiles'];
+    const ids = ['lan', 'playback', 'insights', 'libraries', 'server', 'storage', 'compute', 'slm', 'downloads', 'profiles'];
     const els = ids.map((id) => document.getElementById(`settings-${id}`)).filter(Boolean) as HTMLElement[];
     if (els.length === 0) return;
 
@@ -111,6 +116,7 @@ export const SettingsPage: React.FC = () => {
     if (user?.isAdmin) {
       api.getSettings().then(setSettings);
       api.listUsers().then(setUsers);
+      api.getStorageNodes().then((ov) => setStorageNodes(ov.remoteNodes)).catch(() => {});
     }
   };
 
@@ -137,7 +143,8 @@ export const SettingsPage: React.FC = () => {
         path: libPath,
         type: libType,
         autoUpscaleEnabled: libAutoUpscale,
-        defaultUpscalePreset: libAutoUpscale ? libPreset : undefined
+        defaultUpscalePreset: libAutoUpscale ? libPreset : undefined,
+        storageNodeId: libStorageNodeId || undefined
       });
       setLibName('');
       setLibPath('');
@@ -379,10 +386,19 @@ export const SettingsPage: React.FC = () => {
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-obsidian/70 border border-white/5 px-4 py-3"
               >
                 <div>
-                  <div className="font-semibold text-sm text-white">
-                    {lib.name}{' '}
+                  <div className="font-semibold text-sm text-white flex flex-wrap items-center gap-2">
+                    <span>{lib.name}</span>
                     <span className="text-xs font-normal text-indigo-300">
                       ({lib.type} · {lib.itemCount} items)
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        lib.storageNodeName
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      {lib.storageNodeName ?? 'Local Server'}
                     </span>
                   </div>
                   <div className="text-xs text-slate-400 font-mono">{lib.path}</div>
@@ -458,21 +474,38 @@ export const SettingsPage: React.FC = () => {
               <option value="Movies">Movies</option>
               <option value="TvShows">TV Shows</option>
             </select>
-            <div className="sm:col-span-2 flex gap-2">
-              <input
-                required
-                value={libPath}
-                onChange={(e) => setLibPath(e.target.value)}
-                placeholder="Folder path on PC (e.g., D:\Movies)"
-                className="flex-1 rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => api.browseFs().then(setBrowseData)}
-                className="rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-semibold text-white"
+            <div className="sm:col-span-2 grid sm:grid-cols-3 gap-2">
+              <select
+                value={libStorageNodeId}
+                onChange={(e) => {
+                  setLibStorageNodeId(e.target.value);
+                  setLibPath('');
+                }}
+                className="rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white"
               >
-                Browse PC
-              </button>
+                <option value="">Local Server (This PC)</option>
+                {storageNodes.map((sn) => (
+                  <option key={sn.id} value={sn.id}>
+                    Storage Node: {sn.name}
+                  </option>
+                ))}
+              </select>
+              <div className="sm:col-span-2 flex gap-2">
+                <input
+                  required
+                  value={libPath}
+                  onChange={(e) => setLibPath(e.target.value)}
+                  placeholder={libStorageNodeId ? 'Shared folder path on selected Storage Node' : 'Folder path on PC (e.g., D:\\Movies)'}
+                  className="flex-1 rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => api.browseFs(undefined, libStorageNodeId || undefined).then(setBrowseData)}
+                  className="rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  {libStorageNodeId ? 'Browse Node' : 'Browse PC'}
+                </button>
+              </div>
             </div>
 
             <label className="flex items-center gap-2 text-xs text-slate-300">
@@ -619,6 +652,14 @@ export const SettingsPage: React.FC = () => {
         </form>
       )}
 
+      {/* Distributed Storage Nodes */}
+      {user?.isAdmin && (
+        <StorageNodesSection
+          onMessage={(m) => setMsg(m)}
+          onNodesChanged={() => api.getStorageNodes().then((ov) => setStorageNodes(ov.remoteNodes)).catch(() => {})}
+        />
+      )}
+
       {/* Distributed GPU Compute Nodes */}
       {user?.isAdmin && <ComputeNodesSection onMessage={(m) => setMsg(m)} />}
 
@@ -690,7 +731,7 @@ export const SettingsPage: React.FC = () => {
             <div className="max-h-72 overflow-y-auto space-y-1">
               {browseData.currentPath && (
                 <button
-                  onClick={() => api.browseFs(browseData.parentPath).then(setBrowseData)}
+                  onClick={() => api.browseFs(browseData.parentPath, libStorageNodeId || undefined).then(setBrowseData)}
                   className="w-full text-left rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-white/10"
                 >
                   .. (Up one level)
@@ -699,7 +740,7 @@ export const SettingsPage: React.FC = () => {
               {browseData.directories.map((d) => (
                 <button
                   key={d.fullPath}
-                  onClick={() => api.browseFs(d.fullPath).then(setBrowseData)}
+                  onClick={() => api.browseFs(d.fullPath, libStorageNodeId || undefined).then(setBrowseData)}
                   className="w-full flex items-center gap-2 text-left rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10"
                 >
                   <Folder className="h-4 w-4 text-amber-400 shrink-0" />

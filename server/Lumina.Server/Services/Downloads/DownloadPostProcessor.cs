@@ -4,6 +4,7 @@ using System.Text.Json;
 using Lumina.Server.Data;
 using Lumina.Server.DTOs;
 using Lumina.Server.Models;
+using Lumina.Server.Services.Storage;
 using Lumina.Server.Services.Upscaling;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,6 +17,7 @@ public class DownloadPostProcessor
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly LibraryScannerService _scanner;
     private readonly UpscaleWorkerService _upscaleWorker;
+    private readonly StorageAccessService _storageAccess;
     private readonly ILogger<DownloadPostProcessor> _logger;
 
     private const long MaxZipExtractBytes = 100L * 1024 * 1024 * 1024; // 100 GB zip-bomb guard
@@ -24,11 +26,13 @@ public class DownloadPostProcessor
         IServiceScopeFactory scopeFactory,
         LibraryScannerService scanner,
         UpscaleWorkerService upscaleWorker,
+        StorageAccessService storageAccess,
         ILogger<DownloadPostProcessor> logger)
     {
         _scopeFactory = scopeFactory;
         _scanner = scanner;
         _upscaleWorker = upscaleWorker;
+        _storageAccess = storageAccess;
         _logger = logger;
     }
 
@@ -112,33 +116,69 @@ public class DownloadPostProcessor
             ? job.TargetSubfolder
             : (policy.CreateSubfolderPerDownload ? DownloadSecurityValidator.SanitizeFileName(job.Name) : string.Empty);
 
-        var destRoot = string.IsNullOrWhiteSpace(subFolder)
-            ? library.Path
-            : DownloadSecurityValidator.ValidateSafeChildPath(library.Path, subFolder);
-        Directory.CreateDirectory(destRoot);
-
-        // 7. Transfer files (Move / Hardlink / Copy)
         var effectiveMode = job.TransferModeOverride ?? policy.TransferMode;
         if (isStillSeeding && effectiveMode == DownloadTransferMode.Move)
             effectiveMode = DownloadTransferMode.Hardlink; // Never break active seeding!
 
         var importedPaths = new List<string>();
-        foreach (var srcFile in filesToImport)
+        if (library.StorageNodeId.HasValue)
         {
-            ct.ThrowIfCancellationRequested();
-            if (policy.BlockDangerousExtensions && DownloadSecurityValidator.IsBlockedDangerousFile(srcFile))
-                continue;
+            var sep = library.Path.Contains('\\') ? '\\' : '/';
+            var safeSub = string.IsNullOrWhiteSpace(subFolder)
+                ? string.Empty
+                : string.Join(sep, subFolder.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+                    .Where(seg => seg is not "." and not "..")
+                    .Select(DownloadSecurityValidator.SanitizeFileName));
+            var remoteDestRoot = string.IsNullOrWhiteSpace(safeSub)
+                ? library.Path.TrimEnd('\\', '/')
+                : $"{library.Path.TrimEnd('\\', '/')}{sep}{safeSub}";
 
-            var rel = Path.GetRelativePath(stagingDir, srcFile);
-            var safeDest = filesToImport.Count == 1
-                ? DownloadSecurityValidator.ValidateSafeChildPath(destRoot, Path.GetFileName(srcFile))
-                : DownloadSecurityValidator.ValidateSafeChildPath(destRoot, rel);
+            foreach (var srcFile in filesToImport)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (policy.BlockDangerousExtensions && DownloadSecurityValidator.IsBlockedDangerousFile(srcFile))
+                    continue;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(safeDest)!);
-            safeDest = EnsureUniquePath(safeDest);
+                var rel = filesToImport.Count == 1
+                    ? Path.GetFileName(srcFile)
+                    : string.Join(sep, Path.GetRelativePath(stagingDir, srcFile)
+                        .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+                        .Where(seg => seg is not "." and not ".."));
 
-            TransferFile(srcFile, safeDest, effectiveMode);
-            importedPaths.Add(safeDest);
+                var remoteDest = $"{remoteDestRoot}{sep}{rel}";
+                await _storageAccess.UploadFileToNodeAsync(library.StorageNodeId.Value, remoteDest, srcFile, ct);
+                importedPaths.Add(remoteDest);
+
+                if (effectiveMode == DownloadTransferMode.Move && !isStillSeeding)
+                {
+                    try { File.Delete(srcFile); } catch { }
+                }
+            }
+        }
+        else
+        {
+            var destRoot = string.IsNullOrWhiteSpace(subFolder)
+                ? library.Path
+                : DownloadSecurityValidator.ValidateSafeChildPath(library.Path, subFolder);
+            Directory.CreateDirectory(destRoot);
+
+            foreach (var srcFile in filesToImport)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (policy.BlockDangerousExtensions && DownloadSecurityValidator.IsBlockedDangerousFile(srcFile))
+                    continue;
+
+                var rel = Path.GetRelativePath(stagingDir, srcFile);
+                var safeDest = filesToImport.Count == 1
+                    ? DownloadSecurityValidator.ValidateSafeChildPath(destRoot, Path.GetFileName(srcFile))
+                    : DownloadSecurityValidator.ValidateSafeChildPath(destRoot, rel);
+
+                Directory.CreateDirectory(Path.GetDirectoryName(safeDest)!);
+                safeDest = EnsureUniquePath(safeDest);
+
+                TransferFile(srcFile, safeDest, effectiveMode);
+                importedPaths.Add(safeDest);
+            }
         }
 
         // 8. Clean up empty staging dirs if moved

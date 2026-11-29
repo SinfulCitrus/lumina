@@ -3,6 +3,7 @@ using System.Text.Json;
 using Lumina.Server.Data;
 using Lumina.Server.Hubs;
 using Lumina.Server.Models;
+using Lumina.Server.Services.Storage;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,6 +17,7 @@ public class LibraryScannerService
     };
 
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly StorageAccessService _storageAccess;
     private readonly FfprobeService _ffprobe;
     private readonly TmdbService _tmdb;
     private readonly SettingsService _settings;
@@ -27,6 +29,7 @@ public class LibraryScannerService
 
     public LibraryScannerService(
         IServiceScopeFactory scopeFactory,
+        StorageAccessService storageAccess,
         FfprobeService ffprobe,
         TmdbService tmdb,
         SettingsService settings,
@@ -35,6 +38,7 @@ public class LibraryScannerService
         ILogger<LibraryScannerService> logger)
     {
         _scopeFactory = scopeFactory;
+        _storageAccess = storageAccess;
         _ffprobe = ffprobe;
         _tmdb = tmdb;
         _settings = settings;
@@ -88,19 +92,16 @@ public class LibraryScannerService
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
         var library = await db.Libraries.FindAsync([libraryId], ct);
-        if (library == null || !Directory.Exists(library.Path))
+        if (library == null || (!library.StorageNodeId.HasValue && !Directory.Exists(library.Path)))
             return 0;
 
-        var files = Directory.EnumerateFiles(library.Path, "*.*", SearchOption.AllDirectories)
-            .Where(f => VideoExtensions.Contains(Path.GetExtension(f)))
-            .OrderBy(f => Path.GetDirectoryName(f), NaturalStringComparer.Instance)
-            .ThenBy(f => Path.GetFileName(f), NaturalStringComparer.Instance)
-            .ToList();
+        var enumerated = await _storageAccess.EnumerateVideoFilesAsync(library.StorageNodeId, library.Path, ct);
+        var files = enumerated.Select(f => f.FullPath).ToList();
 
         var folderCounters = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         var existingList = await db.MediaVersions
-            .Where(v => v.IsOriginal && v.MediaItem.LibraryId == libraryId)
+            .Where(v => v.IsOriginal && v.MediaItem.LibraryId == libraryId && v.StorageNodeId == library.StorageNodeId)
             .Select(v => v.FilePath)
             .ToListAsync(ct);
         var existingPaths = new HashSet<string>(existingList, StringComparer.OrdinalIgnoreCase);
@@ -170,7 +171,7 @@ public class LibraryScannerService
             var isTvItem = slmResults.TryGetValue(filePath, out var aiKind)
                 ? aiKind.Kind.Equals("tv", StringComparison.OrdinalIgnoreCase)
                 : library.Type == LibraryType.TvShows;
-            var probe = await _ffprobe.ProbeAsync(filePath, ct);
+            var probe = await _storageAccess.ProbeAsync(library.StorageNodeId, filePath, _ffprobe, ct);
 
             Series? series = null;
             if (isTvItem && !string.IsNullOrWhiteSpace(parsed.SeriesTitle))
@@ -234,7 +235,8 @@ public class LibraryScannerService
             if (string.IsNullOrEmpty(item.PosterPath))
             {
                 var thumbPath = Path.Combine(_settings.ImagesDir, $"{item.Id}_thumb.jpg");
-                var generated = await _ffprobe.GenerateThumbnailAsync(filePath, probe.DurationSeconds, thumbPath, ct);
+                var generated = await _storageAccess.GenerateThumbnailToFileAsync(
+                    library.StorageNodeId, filePath, probe.DurationSeconds, thumbPath, _ffprobe, ct);
                 item.PosterPath = generated;
                 item.BackdropPath ??= generated;
 
@@ -251,6 +253,7 @@ public class LibraryScannerService
                 MediaItem = item,
                 Label = resLabel,
                 FilePath = filePath,
+                StorageNodeId = library.StorageNodeId,
                 IsOriginal = true,
                 Width = probe.Width,
                 Height = probe.Height,

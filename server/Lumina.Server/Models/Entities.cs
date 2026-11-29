@@ -72,6 +72,7 @@ public class Library
     public Guid Id { get; set; } = Guid.NewGuid();
     [MaxLength(120)] public string Name { get; set; } = string.Empty;
     public string Path { get; set; } = string.Empty;
+    public Guid? StorageNodeId { get; set; }
     public LibraryType Type { get; set; } = LibraryType.Movies;
     public bool AutoUpscaleEnabled { get; set; }
     [MaxLength(64)] public string? DefaultUpscalePreset { get; set; }
@@ -137,6 +138,7 @@ public class MediaVersion
 
     [MaxLength(160)] public string Label { get; set; } = "Original";
     public string FilePath { get; set; } = string.Empty;
+    public Guid? StorageNodeId { get; set; }
     public bool IsOriginal { get; set; } = true;
     [MaxLength(64)] public string? UpscalePreset { get; set; }
 
@@ -298,6 +300,20 @@ public class ComputeNode
     public bool EnableHlsTranscoding { get; set; } = true;
     public bool EnableSlm { get; set; } = true;
     public string PathMappingsJson { get; set; } = "[]";
+    [MaxLength(32)] public string? MacAddress { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class StorageNode
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    [MaxLength(120)] public string Name { get; set; } = string.Empty;
+    [MaxLength(256)] public string BaseUrl { get; set; } = string.Empty;
+    public string EncryptedApiKey { get; set; } = string.Empty;
+    public int Priority { get; set; } = 1;
+    public bool IsEnabled { get; set; } = true;
+    public bool AllowUpscaleOutputs { get; set; } = true;
+    public bool AllowDownloadImports { get; set; } = true;
     [MaxLength(32)] public string? MacAddress { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

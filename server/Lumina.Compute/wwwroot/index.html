@@ -43,6 +43,7 @@
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <span id="statePill" class="pill ok">Ready</span>
+        <button id="lockBtn" class="sec" style="display:none;" onclick="lockDashboard()">Lock</button>
         <button id="pauseBtn" class="sec" onclick="togglePause()">Pause Node</button>
       </div>
     </div>
@@ -103,11 +104,63 @@
     </div>
   </div>
 
+  <div id="unlockModal" style="display:none;position:fixed;inset:0;background:rgba(7,9,13,0.92);z-index:100;align-items:center;justify-content:center;padding:16px;">
+    <form onsubmit="unlockWithKey(event)" class="card" style="width:100%;max-width:420px;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+      <h2 style="margin-bottom:8px;">Remote Headless Node Unlock</h2>
+      <div class="muted" style="margin-bottom:12px;">Dashboard configuration is locked to localhost or a valid Pairing Key. Paste this node's <span class="mono">X-Compute-Key</span> from <span class="mono">compute-config.json</span> (or CLI) to manage it over your LAN:</div>
+      <input id="unlockKeyInput" type="password" placeholder="Paste Compute Pairing Key..." style="width:100%;margin-bottom:10px;" required />
+      <div id="unlockErr" style="color:#fca5a5;font-size:12px;margin-bottom:10px;display:none;"></div>
+      <button type="submit" style="width:100%;">Unlock Dashboard</button>
+    </form>
+  </div>
+
   <script>
+    const KEY_STORAGE = 'lumina_compute_key';
     let state = null;
+    function getStoredKey() { return sessionStorage.getItem(KEY_STORAGE) || ''; }
+    function showUnlock(errMsg) {
+      document.getElementById('unlockModal').style.display = 'flex';
+      const errEl = document.getElementById('unlockErr');
+      if (errMsg) { errEl.textContent = errMsg; errEl.style.display = 'block'; }
+      else { errEl.style.display = 'none'; }
+    }
+    function hideUnlock() {
+      document.getElementById('unlockModal').style.display = 'none';
+      document.getElementById('lockBtn').style.display = getStoredKey() ? 'inline-block' : 'none';
+    }
+    async function apiFetch(url, opts = {}) {
+      const k = getStoredKey();
+      const headers = new Headers(opts.headers || {});
+      if (k) headers.set('X-Compute-Key', k);
+      const r = await fetch(url, { ...opts, headers });
+      if (r.status === 401) {
+        if (k) sessionStorage.removeItem(KEY_STORAGE);
+        showUnlock(k ? 'Invalid or expired Pairing Key.' : '');
+      }
+      return r;
+    }
+    async function unlockWithKey(e) {
+      e.preventDefault();
+      const val = document.getElementById('unlockKeyInput').value.trim();
+      if (!val) return;
+      sessionStorage.setItem(KEY_STORAGE, val);
+      const ok = await load();
+      if (ok) {
+        document.getElementById('unlockKeyInput').value = '';
+        hideUnlock();
+      } else {
+        sessionStorage.removeItem(KEY_STORAGE);
+        showUnlock('Invalid Pairing Key.');
+      }
+    }
+    function lockDashboard() {
+      sessionStorage.removeItem(KEY_STORAGE);
+      location.reload();
+    }
     async function load() {
-      const r = await fetch('/api/v1/dashboard/state');
-      if (!r.ok) return;
+      const r = await apiFetch('/api/v1/dashboard/state');
+      if (!r.ok) return false;
+      hideUnlock();
       state = await r.json();
       const { config: c, gpu, jobs, presets, lanUrls, activeStateReason, gamingPaused } = state;
       document.getElementById('nodeName').textContent = `· ${c.nodeName}`;
@@ -150,6 +203,7 @@
         sel.innerHTML = presets.filter(p => p.available).map(p => `<option value="${p.id}">${p.name}</option>`).join('');
       }
 
+      const keyQs = getStoredKey() ? `?computeKey=${encodeURIComponent(getStoredKey())}` : '';
       document.getElementById('jobCount').textContent = `${jobs.length} job(s)`;
       document.getElementById('jobsList').innerHTML = jobs.length === 0 ? '<div class="muted">No jobs queued yet.</div>' : jobs.map(j => `
         <div class="job">
@@ -160,17 +214,18 @@
           <div class="bar"><div style="width:${j.progressPercent}%"></div></div>
           <div style="display:flex;justify-content:space-between;margin-top:6px;">
             <span class="muted">${j.errorMessage || j.stage}</span>
-            ${j.downloadUrl ? `<a href="${j.downloadUrl}" style="color:#6ee7b7;font-weight:700;">Download MP4</a>` : ''}
+            ${j.downloadUrl ? `<a href="${j.downloadUrl}${keyQs}" style="color:#6ee7b7;font-weight:700;">Download MP4</a>` : ''}
           </div>
         </div>
       `).join('');
+      return true;
     }
     async function togglePause() {
-      await fetch('/api/v1/dashboard/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ isPaused: !state.config.isPaused }) });
+      await apiFetch('/api/v1/dashboard/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ isPaused: !state.config.isPaused }) });
       load();
     }
     async function savePolicy() {
-      await fetch('/api/v1/dashboard/config', {
+      await apiFetch('/api/v1/dashboard/config', {
         method:'PUT', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
           nodeName: document.getElementById('inName').value,
@@ -188,7 +243,11 @@
     }
     async function rotateKey() {
       if (!confirm('Rotate Pairing Key? Paired Lumina servers will need the new key.')) return;
-      await fetch('/api/v1/dashboard/rotate-key', { method:'POST' });
+      const r = await apiFetch('/api/v1/dashboard/rotate-key', { method:'POST' });
+      if (r.ok && getStoredKey()) {
+        const res = await r.json().catch(() => null);
+        if (res && res.pairingKey) sessionStorage.setItem(KEY_STORAGE, res.pairingKey);
+      }
       load();
     }
     function copyKey() {
@@ -205,7 +264,7 @@
       document.getElementById('adBtn').disabled = true;
       document.getElementById('adMsg').textContent = 'Uploading & queueing...';
       try {
-        const r = await fetch('/api/v1/dashboard/standalone/upscale', { method:'POST', body: fd });
+        const r = await apiFetch('/api/v1/dashboard/standalone/upscale', { method:'POST', body: fd });
         document.getElementById('adMsg').textContent = r.ok ? 'Queued on GPU!' : 'Failed to start job';
       } finally {
         document.getElementById('adBtn').disabled = false;

@@ -7,6 +7,7 @@ using Lumina.Server.Models;
 using Lumina.Server.Services;
 using Lumina.Server.Services.Compute;
 using Lumina.Server.Services.Downloads;
+using Lumina.Server.Services.Storage;
 using Lumina.Server.Services.Upscaling;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -84,6 +85,21 @@ builder.Services.AddSingleton<ComputeNodeRegistry>(sp =>
 });
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ComputeNodeRegistry>());
 builder.Services.AddHttpClient<RemoteComputeClient>(c => c.Timeout = Timeout.InfiniteTimeSpan);
+
+// Distributed Storage Node Registry & Unified Access Facade
+builder.Services.AddHttpClient<StorageNodeRegistry>();
+builder.Services.AddSingleton<StorageNodeRegistry>(sp =>
+{
+    var factory = sp.GetRequiredService<IHttpClientFactory>();
+    return new StorageNodeRegistry(
+        sp.GetRequiredService<IServiceScopeFactory>(),
+        sp,
+        sp.GetRequiredService<SettingsService>(),
+        factory.CreateClient(nameof(StorageNodeRegistry)),
+        sp.GetRequiredService<ILogger<StorageNodeRegistry>>());
+});
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageNodeRegistry>());
+builder.Services.AddHttpClient<StorageAccessService>(c => c.Timeout = Timeout.InfiniteTimeSpan);
 
 // Bootstrap SQLite (WAL) + persistent JWT signing secret
 var jwtSecret = BootstrapDatabaseAndSecret(dbPath, builder.Configuration["Lumina:JwtSecret"]);
@@ -289,9 +305,25 @@ static void EnsureV2Schema(LuminaDbContext db)
             MacAddress TEXT NULL,
             CreatedAt TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS StorageNodes (
+            Id TEXT NOT NULL PRIMARY KEY,
+            Name TEXT NOT NULL,
+            BaseUrl TEXT NOT NULL,
+            EncryptedApiKey TEXT NOT NULL DEFAULT '',
+            Priority INTEGER NOT NULL DEFAULT 1,
+            IsEnabled INTEGER NOT NULL DEFAULT 1,
+            AllowUpscaleOutputs INTEGER NOT NULL DEFAULT 1,
+            AllowDownloadImports INTEGER NOT NULL DEFAULT 1,
+            MacAddress TEXT NULL,
+            CreatedAt TEXT NOT NULL
+        );
         """);
 
     try { db.Database.ExecuteSqlRaw("ALTER TABLE UpscaleJobs ADD COLUMN AssignedNodeName TEXT NULL;"); }
+    catch { /* column already exists */ }
+    try { db.Database.ExecuteSqlRaw("ALTER TABLE Libraries ADD COLUMN StorageNodeId TEXT NULL;"); }
+    catch { /* column already exists */ }
+    try { db.Database.ExecuteSqlRaw("ALTER TABLE MediaVersions ADD COLUMN StorageNodeId TEXT NULL;"); }
     catch { /* column already exists */ }
 }
 

@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina.Storage — LAN Media Storage Node</title>
+  <style>
+    :root { --bg:#0b0d12; --surface:#141822; --card:#1b2030; --border:rgba(255,255,255,0.09); --accent:#6366f1; --green:#10b981; --amber:#f59e0b; --red:#ef4444; --text:#e2e8f0; --muted:#94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); min-height:100vh; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
+    .header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; margin-bottom:24px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:40px; height:40px; border-radius:12px; background:linear-gradient(135deg,#0ea5e9,#6366f1); display:flex; align-items:center; justify-content:center; font-weight:800; color:#fff; }
+    .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(255,255,255,0.08); }
+    .pill.ok { background:rgba(16,185,129,0.18); color:#6ee7b7; }
+    .pill.warn { background:rgba(245,158,11,0.18); color:#fcd34d; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap:16px; margin-bottom:20px; }
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px; }
+    h2 { margin:0 0 12px; font-size:15px; font-weight:700; color:#fff; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .muted { color:var(--muted); font-size:12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .bar { height:8px; background:rgba(255,255,255,0.08); border-radius:999px; overflow:hidden; margin-top:6px; }
+    .bar > div { height:100%; background:linear-gradient(90deg,#0ea5e9,#10b981); transition:width .35s; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; font-size:12px; }
+    input, select { background:#0b0d12; border:1px solid var(--border); color:#fff; border-radius:10px; padding:8px 10px; font-size:12px; }
+    button { cursor:pointer; border:0; border-radius:10px; padding:8px 14px; font-size:12px; font-weight:600; color:#fff; background:var(--accent); }
+    button.sec { background:rgba(255,255,255,0.1); }
+    button.danger { background:rgba(239,68,68,0.18); color:#fca5a5; }
+    .item { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px; margin-top:10px; font-size:12px; }
+    code.keybox { display:block; background:#0b0d12; border:1px solid var(--border); padding:10px 12px; border-radius:10px; font-size:12px; word-break:break-all; color:#6ee7b7; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:none; align-items:center; justify-content:center; padding:16px; z-index:50; }
+    .modal { width:100%; max-width:520px; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="brand">
+        <div class="logo">S</div>
+        <div>
+          <div style="font-size:20px;font-weight:800;color:#fff;">Lumina.Storage <span id="nodeName" class="muted" style="font-weight:500;"></span></div>
+          <div class="muted">Standalone LAN Storage Node · Local File Watch, Metadata Probing & Signed Streaming</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="transferPill" class="pill ok">0 Active Transfers</span>
+        <span id="ffPill" class="pill">FFprobe...</span>
+        <button id="lockBtn" class="sec" style="display:none;" onclick="lockDashboard()">Lock</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2><span>Storage Drives</span><span id="totalCap" class="muted">—</span></h2>
+        <div id="drivesList" class="muted">Loading drives...</div>
+      </div>
+
+      <div class="card">
+        <h2><span>Lumina Pairing</span><button class="sec" onclick="rotateKey()">Rotate Key</button></h2>
+        <div class="muted" style="margin-bottom:8px;">Paste this URL and Pairing Key into <strong>Lumina Settings → Storage Nodes</strong> (or click Scan LAN there):</div>
+        <div id="lanUrl" class="mono" style="font-size:12px;color:#93c5fd;margin-bottom:8px;"></div>
+        <code id="pairKey" class="keybox">Loading...</code>
+        <div class="row" style="margin-top:10px;">
+          <button onclick="copyKey()">Copy Pairing Key</button>
+          <span id="copyMsg" class="muted"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2><span>Node Settings & Upscaled Output</span><button onclick="saveNodeConfig()">Save Settings</button></h2>
+        <div class="row"><label>Node Name</label><input id="inName" style="width:220px;" /></div>
+        <div style="margin-top:12px;">
+          <label class="muted" style="display:block;margin-bottom:4px;">Managed Upscaled Output Folder (written by Compute/Server jobs)</label>
+          <input id="inOutDir" class="mono" style="width:100%;" />
+        </div>
+        <div id="cfgMsg" class="muted" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <h2><span>Shared Media Folders</span><span id="rootCount" class="muted">0 folders</span></h2>
+        <div class="muted" style="margin-bottom:10px;">Only folders listed here (plus Managed Output) can be scanned or streamed by Lumina.Server:</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+          <input id="rName" placeholder="Label (e.g., Movies Drive)" />
+          <div style="display:flex;gap:6px;align-items:center;">
+            <label class="muted" style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="rReadOnly" /> Read-Only</label>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <input id="rPath" class="mono" style="flex:1;" placeholder="Folder path (e.g., D:\Movies)" />
+          <button class="sec" onclick="openBrowse()">Browse</button>
+          <button onclick="addRoot()">Share Folder</button>
+        </div>
+        <div id="rootsList" class="muted">No shared folders configured yet.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span>Live Storage Watch Events</span><span id="seqText" class="muted">Seq 0</span></h2>
+      <div id="eventsList" class="muted">Waiting for file additions or changes in shared folders...</div>
+    </div>
+  </div>
+
+  <div id="browseModal" class="modal-bg">
+    <div class="modal">
+      <h2><span>Select Folder on This Machine</span><button class="sec" onclick="closeBrowse()">Close</button></h2>
+      <div id="browseCur" class="mono muted" style="margin-bottom:8px;">Drives</div>
+      <div id="browseItems" style="max-height:280px;overflow:auto;"></div>
+      <div class="row" style="margin-top:12px;justify-content:flex-end;">
+        <button id="browsePickBtn" style="display:none;" onclick="pickCurrentBrowse()">Use This Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="unlockModal" style="display:none;position:fixed;inset:0;background:rgba(7,9,13,0.92);z-index:100;align-items:center;justify-content:center;padding:16px;">
+    <form onsubmit="unlockWithKey(event)" class="card" style="width:100%;max-width:420px;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+      <h2 style="margin-bottom:8px;">Remote Headless Node Unlock</h2>
+      <div class="muted" style="margin-bottom:12px;">Dashboard configuration is locked to localhost or a valid Pairing Key. Paste this node's <span class="mono">X-Storage-Key</span> from <span class="mono">storage-config.json</span> (or CLI) to manage it over your LAN:</div>
+      <input id="unlockKeyInput" type="password" placeholder="Paste Storage Pairing Key..." style="width:100%;margin-bottom:10px;" required />
+      <div id="unlockErr" style="color:#fca5a5;font-size:12px;margin-bottom:10px;display:none;"></div>
+      <button type="submit" style="width:100%;">Unlock Dashboard</button>
+    </form>
+  </div>
+
+  <script>
+    const KEY_STORAGE = 'lumina_storage_key';
+    let state = null;
+    let browseState = null;
+
+    function getStoredKey() { return sessionStorage.getItem(KEY_STORAGE) || ''; }
+    function showUnlock(errMsg) {
+      document.getElementById('unlockModal').style.display = 'flex';
+      const errEl = document.getElementById('unlockErr');
+      if (errMsg) { errEl.textContent = errMsg; errEl.style.display = 'block'; }
+      else { errEl.style.display = 'none'; }
+    }
+    function hideUnlock() {
+      document.getElementById('unlockModal').style.display = 'none';
+      document.getElementById('lockBtn').style.display = getStoredKey() ? 'inline-block' : 'none';
+    }
+    async function apiFetch(url, opts = {}) {
+      const k = getStoredKey();
+      const headers = new Headers(opts.headers || {});
+      if (k) headers.set('X-Storage-Key', k);
+      const r = await fetch(url, { ...opts, headers });
+      if (r.status === 401) {
+        if (k) sessionStorage.removeItem(KEY_STORAGE);
+        showUnlock(k ? 'Invalid or expired Pairing Key.' : '');
+      }
+      return r;
+    }
+    async function unlockWithKey(e) {
+      e.preventDefault();
+      const val = document.getElementById('unlockKeyInput').value.trim();
+      if (!val) return;
+      sessionStorage.setItem(KEY_STORAGE, val);
+      const ok = await load();
+      if (ok) {
+        document.getElementById('unlockKeyInput').value = '';
+        hideUnlock();
+      } else {
+        sessionStorage.removeItem(KEY_STORAGE);
+        showUnlock('Invalid Pairing Key.');
+      }
+    }
+    function lockDashboard() {
+      sessionStorage.removeItem(KEY_STORAGE);
+      location.reload();
+    }
+
+    function fmtBytes(b) {
+      if (!b || b <= 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0; let v = b;
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+      return `${v.toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+    }
+
+    async function load() {
+      const r = await apiFetch('/api/v1/dashboard/status');
+      if (!r.ok) return false;
+      hideUnlock();
+      state = await r.json();
+      const { telemetry: t, pairingKey, managedOutputDir, recentChanges } = state;
+
+      document.getElementById('nodeName').textContent = `· ${t.nodeName}`;
+      document.getElementById('transferPill').textContent = `${t.activeTransfers} Active Transfer${t.activeTransfers === 1 ? '' : 's'}`;
+      document.getElementById('ffPill').textContent = t.ffprobeAvailable ? 'FFprobe Ready' : 'FFprobe Missing';
+      document.getElementById('ffPill').className = 'pill ' + (t.ffprobeAvailable ? 'ok' : 'warn');
+      document.getElementById('totalCap').textContent = `${fmtBytes(t.totalFreeBytes)} free of ${fmtBytes(t.totalCapacityBytes)}`;
+
+      document.getElementById('lanUrl').textContent = (t.lanUrls || []).join('  ·  ');
+      document.getElementById('pairKey').textContent = pairingKey;
+
+      if (document.activeElement !== document.getElementById('inName'))
+        document.getElementById('inName').value = t.nodeName;
+      if (document.activeElement !== document.getElementById('inOutDir'))
+        document.getElementById('inOutDir').value = managedOutputDir || '';
+
+      document.getElementById('drivesList').innerHTML = (t.drives || []).map(d => {
+        const used = Math.max(0, d.totalBytes - d.freeBytes);
+        const pct = d.totalBytes > 0 ? Math.round((used / d.totalBytes) * 100) : 0;
+        return `<div class="item">
+          <div style="display:flex;justify-content:space-between;">
+            <strong>${d.name} (${d.label})</strong>
+            <span class="muted">${fmtBytes(d.freeBytes)} free / ${fmtBytes(d.totalBytes)}</span>
+          </div>
+          <div class="bar"><div style="width:${pct}%"></div></div>
+        </div>`;
+      }).join('') || 'No fixed drives detected.';
+
+      const roots = t.shareRoots || [];
+      document.getElementById('rootCount').textContent = `${roots.length} folder${roots.length === 1 ? '' : 's'}`;
+      document.getElementById('rootsList').innerHTML = roots.map(root => `
+        <div class="item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <div><strong>${root.name}</strong> ${root.readOnly ? '<span class="pill warn">Read-Only</span>' : '<span class="pill ok">Read/Write</span>'}</div>
+            <div class="mono muted">${root.path}</div>
+          </div>
+          <button class="danger" onclick="removeRoot('${root.id}')">Remove</button>
+        </div>`).join('') || 'No shared folders configured yet.';
+
+      document.getElementById('seqText').textContent = `Seq ${t.latestChangeSeq}`;
+      document.getElementById('eventsList').innerHTML = (recentChanges || []).map(ev => `
+        <div class="item" style="display:flex;justify-content:space-between;gap:10px;">
+          <span><strong>#${ev.seq}</strong> [${ev.eventType}] <span class="mono">${ev.fullPath}</span></span>
+          <span class="muted">${new Date(ev.timestampUtc).toLocaleTimeString()}</span>
+        </div>`).join('') || 'Waiting for file additions or changes in shared folders...';
+      return true;
+    }
+
+    function copyKey() {
+      navigator.clipboard.writeText(document.getElementById('pairKey').textContent);
+      document.getElementById('copyMsg').textContent = 'Copied!';
+      setTimeout(() => document.getElementById('copyMsg').textContent = '', 2000);
+    }
+
+    async function rotateKey() {
+      if (!confirm('Rotate Pairing Key? Paired Lumina.Server instances will need the new key.')) return;
+      const r = await apiFetch('/api/v1/dashboard/key/regenerate', { method: 'POST' });
+      if (r.ok && getStoredKey()) {
+        const res = await r.json().catch(() => null);
+        if (res && res.pairingKey) sessionStorage.setItem(KEY_STORAGE, res.pairingKey);
+      }
+      load();
+    }
+
+    async function saveNodeConfig() {
+      const r = await apiFetch('/api/v1/dashboard/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nodeName: document.getElementById('inName').value,
+          managedOutputDir: document.getElementById('inOutDir').value
+        })
+      });
+      document.getElementById('cfgMsg').textContent = r.ok ? 'Settings saved.' : 'Failed to save settings.';
+      load();
+    }
+
+    async function addRoot() {
+      const name = document.getElementById('rName').value.trim();
+      const path = document.getElementById('rPath').value.trim();
+      const readOnly = document.getElementById('rReadOnly').checked;
+      if (!name || !path) return;
+      const r = await apiFetch('/api/v1/dashboard/roots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, path, readOnly })
+      });
+      if (r.ok) {
+        document.getElementById('rName').value = '';
+        document.getElementById('rPath').value = '';
+        load();
+      } else {
+        const err = await r.json().catch(() => ({}));
+        alert(err.error || 'Could not add shared folder.');
+      }
+    }
+
+    async function removeRoot(id) {
+      await apiFetch(`/api/v1/dashboard/roots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      load();
+    }
+
+    async function openBrowse(path) {
+      document.getElementById('browseModal').style.display = 'flex';
+      const qs = path ? `?path=${encodeURIComponent(path)}` : '';
+      const r = await apiFetch(`/api/v1/dashboard/browse-fs${qs}`);
+      if (!r.ok) return;
+      browseState = await r.json();
+      document.getElementById('browseCur').textContent = browseState.currentPath || 'Drives';
+      document.getElementById('browsePickBtn').style.display = browseState.currentPath ? 'inline-block' : 'none';
+
+      let html = '';
+      if (browseState.currentPath) {
+        html += `<div class="item" style="cursor:pointer;" onclick="openBrowse('${(browseState.parentPath || '').replace(/\\/g, '\\\\')}')">.. (Up)</div>`;
+      }
+      for (const d of browseState.directories || []) {
+        const escaped = d.fullPath.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        html += `<div class="item" style="cursor:pointer;" onclick="openBrowse('${escaped}')">${d.name}</div>`;
+      }
+      document.getElementById('browseItems').innerHTML = html;
+    }
+
+    function pickCurrentBrowse() {
+      if (browseState?.currentPath) {
+        document.getElementById('rPath').value = browseState.currentPath;
+        if (!document.getElementById('rName').value.trim()) {
+          const parts = browseState.currentPath.split(/[\\/]/).filter(Boolean);
+          document.getElementById('rName').value = parts[parts.length - 1] || 'Media';
+        }
+      }
+      closeBrowse();
+    }
+
+    function closeBrowse() {
+      document.getElementById('browseModal').style.display = 'none';
+    }
+
+    load();
+    setInterval(load, 4000);
+  </script>
+</body>
+</html>

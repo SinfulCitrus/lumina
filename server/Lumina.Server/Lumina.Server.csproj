@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Lumina.Compute.Core\Lumina.Compute.Core.csproj" />
+    <ProjectReference Include="..\Lumina.Storage.Core\Lumina.Storage.Core.csproj" />
   </ItemGroup>
 
 </Project>

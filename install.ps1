@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Bootstraps everything required to run or build Lumina Media Server and/or Lumina.Compute on Windows.
+    Bootstraps everything required to run or build Lumina Media Server, Lumina.Compute, and/or Lumina.Storage on Windows.
 .EXAMPLE
     .\install.ps1
     .\install.ps1 -Mode server -WithSlm -Publish
     .\install.ps1 -Mode compute -Publish -Firewall
+    .\install.ps1 -Mode storage -Publish -Firewall
 #>
 param(
-    [ValidateSet("full", "server", "compute")]
+    [ValidateSet("full", "server", "compute", "storage")]
     [string]$Mode = "full",
     [switch]$WithSlm,
     [switch]$SkipYtDlp,
@@ -125,11 +126,14 @@ if ($Publish) {
     if ($Mode -in @("full", "compute")) {
         & powershell -ExecutionPolicy Bypass -File (Join-Path $ScriptsDir "publish-compute.ps1")
     }
+    if ($Mode -in @("full", "storage")) {
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $ScriptsDir "publish-storage.ps1")
+    }
 }
 
 # Optional Windows Firewall rules
 if ($Firewall) {
-    Write-Host "Opening LAN Firewall ports (8096, 7359, 8097, 7360)..." -ForegroundColor Cyan
+    Write-Host "Opening LAN Firewall ports (8096, 7359, 8097, 7360, 8098, 7361)..." -ForegroundColor Cyan
     & powershell -ExecutionPolicy Bypass -File (Join-Path $ScriptsDir "enable-lan-firewall.ps1")
 }
 
@@ -138,8 +142,10 @@ Write-Host "Next steps:" -ForegroundColor White
 if ($Publish) {
     if ($Mode -in @("full", "server")) { Write-Host "  - Run Server:       dist\Lumina\Lumina.Server.exe" }
     if ($Mode -in @("full", "compute")) { Write-Host "  - Run GPU Node:     dist\Lumina.Compute\Lumina.Compute.exe" }
+    if ($Mode -in @("full", "storage")) { Write-Host "  - Run Storage Node: dist\Lumina.Storage\Lumina.Storage.exe" }
 } else {
-    if ($Mode -in @("full", "server")) { Write-Host "  - Start Server:     start-lumina.cmd (or dotnet run --project server\Lumina.Server -c Release)" }
-    if ($Mode -in @("full", "compute")) { Write-Host "  - Start GPU Node:   dotnet run --project server\Lumina.Compute -c Release" }
-    Write-Host "  - Publish .exes:    publish-exe.cmd and publish-compute.cmd"
+    if ($Mode -in @("full", "server")) { Write-Host "  - Start Server:       start-lumina.cmd (or dotnet run --project server\Lumina.Server -c Release)" }
+    if ($Mode -in @("full", "compute")) { Write-Host "  - Start GPU Node:     dotnet run --project server\Lumina.Compute -c Release" }
+    if ($Mode -in @("full", "storage")) { Write-Host "  - Start Storage Node: dotnet run --project server\Lumina.Storage -c Release" }
+    Write-Host "  - Publish .exes:      publish-exe.cmd, publish-compute.cmd, and publish-storage.cmd"
 }

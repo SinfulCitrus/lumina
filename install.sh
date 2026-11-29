@@ -150,9 +150,13 @@ if [[ "$PUBLISH" == "true" ]]; then
   if [[ "$MODE" == "full" || "$MODE" == "compute" ]]; then
     dotnet publish "$REPO_ROOT/server/Lumina.Compute/Lumina.Compute.csproj" -c Release -r "$RID" --self-contained true -o "$REPO_ROOT/dist/Lumina.Compute"
   fi
+  if [[ "$MODE" == "full" || "$MODE" == "storage" ]]; then
+    dotnet publish "$REPO_ROOT/server/Lumina.Storage/Lumina.Storage.csproj" -c Release -r "$RID" --self-contained true -o "$REPO_ROOT/dist/Lumina.Storage"
+  fi
 fi
 
 echo ""
 echo "Bootstrap complete!"
-echo "  - Start Server:   dotnet run --project server/Lumina.Server -c Release"
-echo "  - Start GPU Node: dotnet run --project server/Lumina.Compute -c Release"
+echo "  - Start Server:       dotnet run --project server/Lumina.Server -c Release"
+echo "  - Start GPU Node:     dotnet run --project server/Lumina.Compute -c Release"
+echo "  - Start Storage Node: dotnet run --project server/Lumina.Storage -c Release"

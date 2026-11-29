@@ -7,6 +7,7 @@ using Lumina.Server.Models;
 using Lumina.Server.Services;
 using Lumina.Server.Services.Compute;
 using Lumina.Server.Services.Downloads;
+using Lumina.Server.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -19,7 +20,8 @@ public class ComputeController(
     LuminaDbContext db,
     ComputeNodeRegistry registry,
     ComputeTokenService tokens,
-    SettingsService settings) : ControllerBase
+    SettingsService settings,
+    StorageAccessService storageAccess) : ControllerBase
 {
     // ── Admin Node Management ──
 
@@ -154,7 +156,16 @@ public class ComputeController(
             return Unauthorized(new { error = "Invalid or expired compute pull token." });
 
         var version = await db.MediaVersions.FindAsync([versionId], ct);
-        if (version is null || !System.IO.File.Exists(version.FilePath))
+        if (version is null)
+            return NotFound();
+
+        if (version.StorageNodeId.HasValue)
+        {
+            await storageAccess.ProxyFileStreamAsync(version.StorageNodeId.Value, version.FilePath, HttpContext, "application/octet-stream", ct);
+            return new EmptyResult();
+        }
+
+        if (!System.IO.File.Exists(version.FilePath))
             return NotFound();
 
         return PhysicalFile(version.FilePath, "application/octet-stream", enableRangeProcessing: true);

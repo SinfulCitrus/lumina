@@ -27,14 +27,16 @@ public static class ModelMappingExtensions
 
     extension(MediaVersion v)
     {
-        public MediaVersionDto ToDto() => new(
+        public MediaVersionDto ToDto(Func<Guid?, string?>? resolveStorageNodeName = null) => new(
             v.Id, v.Label, v.IsOriginal, v.UpscalePreset,
             v.Width, v.Height, v.FrameRate, v.VideoCodec, v.AudioCodec,
             v.Bitrate, v.FileSizeBytes,
             DeserializeOrEmpty<SubtitleTrackDto>(v.SubtitlesJson),
             DeserializeOrEmpty<AudioTrackDto>(v.AudioTracksJson),
             DeserializeOrEmpty<ChapterDto>(v.ChaptersJson),
-            v.CreatedAt);
+            v.CreatedAt,
+            v.StorageNodeId,
+            v.StorageNodeId.HasValue ? resolveStorageNodeName?.Invoke(v.StorageNodeId) : null);
     }
 
     extension(MediaItem m)
@@ -66,14 +68,17 @@ public static class ModelMappingExtensions
             m.Versions.Count > 0 ? m.Versions.Max(v => v.Height) : 0,
             progress?.ToDto());
 
-        public MediaItemDetailDto ToDetail(WatchProgress? progress, Guid? nextEpisodeId) => new(
+        public MediaItemDetailDto ToDetail(
+            WatchProgress? progress,
+            Guid? nextEpisodeId,
+            Func<Guid?, string?>? resolveStorageNodeName = null) => new(
             m.Id, m.LibraryId, m.Library.Type,
             m.SeriesId, m.Series?.Title, m.SeasonNumber, m.EpisodeNumber,
             m.Title, m.Overview, m.Year, m.Rating, m.DurationSeconds,
             m.PosterPath is not null ? $"/api/v1/media/images/item/{m.Id}/poster" : null,
             m.BackdropPath is not null ? $"/api/v1/media/images/item/{m.Id}/backdrop" : null,
             DeserializeOrEmpty<string>(m.GenresJson),
-            [.. m.Versions.OrderByDescending(v => !v.IsOriginal).ThenByDescending(v => v.Height).Select(v => v.ToDto())],
+            [.. m.Versions.OrderByDescending(v => !v.IsOriginal).ThenByDescending(v => v.Height).Select(v => v.ToDto(resolveStorageNodeName))],
             progress?.ToDto(),
             nextEpisodeId);
     }

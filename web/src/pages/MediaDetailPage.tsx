@@ -219,6 +219,11 @@ export const MediaDetailPage: React.FC = () => {
                         <span>{v.videoCodec.toUpperCase()}</span>
                         <span>{v.audioCodec.toUpperCase()}</span>
                         <span>{formatBytes(v.fileSizeBytes)}</span>
+                        {v.storageNodeName && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            {v.storageNodeName}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

@@ -17,6 +17,8 @@ tools/
 data/
 compute-data/
 compute-config.json
+storage-data/
+storage-config.json
 upscaled/
 cache/
 dist/

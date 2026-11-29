@@ -77,7 +77,9 @@ public record LibraryDto(
     string? DefaultUpscalePreset,
     int AutoUpscaleMaxSourceHeight,
     DateTime? LastScannedAt,
-    int ItemCount);
+    int ItemCount,
+    Guid? StorageNodeId = null,
+    string? StorageNodeName = null);
 
 public record CreateLibraryRequest(
     string Name,
@@ -85,14 +87,16 @@ public record CreateLibraryRequest(
     LibraryType Type,
     bool AutoUpscaleEnabled = false,
     string? DefaultUpscalePreset = null,
-    int AutoUpscaleMaxSourceHeight = 720);
+    int AutoUpscaleMaxSourceHeight = 720,
+    Guid? StorageNodeId = null);
 
 public record UpdateLibraryRequest(
     string? Name,
     string? Path,
     bool? AutoUpscaleEnabled,
     string? DefaultUpscalePreset,
-    int? AutoUpscaleMaxSourceHeight);
+    int? AutoUpscaleMaxSourceHeight,
+    Guid? StorageNodeId = null);
 
 public record SwitchLibraryTypeRequest(LibraryType Type);
 
@@ -119,7 +123,9 @@ public record MediaVersionDto(
     List<SubtitleTrackDto> Subtitles,
     List<AudioTrackDto> AudioTracks,
     List<ChapterDto> Chapters,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    Guid? StorageNodeId = null,
+    string? StorageNodeName = null);
 
 public record WatchProgressDto(
     double PositionSeconds,
@@ -615,3 +621,54 @@ public record TestComputeNodeRequest(string BaseUrl, string ApiKey);
 public record UpdateComputeSettingsRequest(
     bool? AllowLocalFallback = null,
     string? AdvertiseServerUrl = null);
+
+// ── Distributed Storage Node DTOs ──
+
+public record StorageNodeDto(
+    Guid Id,
+    string Name,
+    string BaseUrl,
+    bool HasApiKey,
+    int Priority,
+    bool IsEnabled,
+    bool AllowUpscaleOutputs,
+    bool AllowDownloadImports,
+    string? MacAddress,
+    DateTime CreatedAt,
+    Lumina.Storage.Core.StorageTelemetryDto? Telemetry,
+    DateTime? LastSeenUtc);
+
+public record StorageNodesOverviewDto(
+    Lumina.Storage.Core.StorageTelemetryDto LocalStorage,
+    List<StorageNodeDto> RemoteNodes,
+    Lumina.Storage.Core.StorageWritePlacementMode UpscalePlacementMode,
+    Guid? PinnedStorageNodeId,
+    bool DirectStreamRedirect);
+
+public record CreateStorageNodeRequest(
+    string Name,
+    string BaseUrl,
+    string ApiKey,
+    int Priority = 1,
+    bool IsEnabled = true,
+    bool AllowUpscaleOutputs = true,
+    bool AllowDownloadImports = true,
+    string? MacAddress = null);
+
+public record UpdateStorageNodeRequest(
+    string? Name = null,
+    string? BaseUrl = null,
+    string? ApiKey = null,
+    int? Priority = null,
+    bool? IsEnabled = null,
+    bool? AllowUpscaleOutputs = null,
+    bool? AllowDownloadImports = null,
+    string? MacAddress = null);
+
+public record TestStorageNodeRequest(string BaseUrl, string ApiKey);
+
+public record UpdateStorageSettingsRequest(
+    Lumina.Storage.Core.StorageWritePlacementMode? UpscalePlacementMode = null,
+    Guid? PinnedStorageNodeId = null,
+    bool ClearPinnedStorageNode = false,
+    bool? DirectStreamRedirect = null);

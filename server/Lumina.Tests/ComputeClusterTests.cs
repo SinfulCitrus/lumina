@@ -20,6 +20,10 @@ using Xunit;
 
 namespace Lumina.Tests;
 
+[CollectionDefinition("ClusterE2E", DisableParallelization = true)]
+public class ClusterE2ECollection { }
+
+[Collection("ClusterE2E")]
 public class ComputeClusterTests : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -206,8 +210,8 @@ public class ComputeClusterTests : IDisposable
                 repoRoot);
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            await WaitForHttpReadyAsync(http, $"{serverUrl}/api/v1/auth/status", TimeSpan.FromSeconds(25));
-            await WaitForHttpReadyWithKeyAsync(http, $"{computeUrl}/api/v1/compute/telemetry", pairingKey, TimeSpan.FromSeconds(25));
+            await WaitForHttpReadyAsync(http, $"{serverUrl}/api/v1/auth/status", TimeSpan.FromSeconds(45));
+            await WaitForHttpReadyWithKeyAsync(http, $"{computeUrl}/api/v1/compute/telemetry", pairingKey, TimeSpan.FromSeconds(45));
 
             // 1. Setup admin on Storage Server
             var setupResp = await http.PostAsJsonAsync($"{serverUrl}/api/v1/auth/setup", new

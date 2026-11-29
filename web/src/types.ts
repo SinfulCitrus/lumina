@@ -82,6 +82,8 @@ export interface LibraryDto {
   autoUpscaleMaxSourceHeight: number;
   lastScannedAt?: string;
   itemCount: number;
+  storageNodeId?: string;
+  storageNodeName?: string;
 }
 
 export interface SubtitleTrackDto {
@@ -123,6 +125,8 @@ export interface MediaVersionDto {
   audioTracks: AudioTrackDto[];
   chapters: ChapterDto[];
   createdAt: string;
+  storageNodeId?: string;
+  storageNodeName?: string;
 }
 
 export interface WatchProgressDto {
@@ -604,4 +608,71 @@ export interface DiscoveredComputeNodeDto {
   nvencAvailable: boolean;
   realEsrganAvailable: boolean;
   slmAvailable: boolean;
+}
+
+export type StorageWritePlacementMode = 'SameAsSource' | 'MostFreeSpace' | 'PinnedNode' | 'LocalServer';
+
+export interface StorageShareRootDto {
+  id: string;
+  name: string;
+  path: string;
+  readOnly: boolean;
+  freeBytes?: number;
+  totalBytes?: number;
+}
+
+export interface StorageDriveDto {
+  name: string;
+  label: string;
+  rootPath: string;
+  freeBytes: number;
+  totalBytes: number;
+}
+
+export interface StorageTelemetryDto {
+  nodeId: string;
+  nodeName: string;
+  version: string;
+  online: boolean;
+  ffprobeAvailable: boolean;
+  ffmpegAvailable: boolean;
+  totalFreeBytes: number;
+  totalCapacityBytes: number;
+  shareRootCount: number;
+  activeTransfers: number;
+  latestChangeSeq: number;
+  drives: StorageDriveDto[];
+  shareRoots: StorageShareRootDto[];
+  lanUrls: string[];
+}
+
+export interface StorageNodeDto {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  priority: number;
+  isEnabled: boolean;
+  allowUpscaleOutputs: boolean;
+  allowDownloadImports: boolean;
+  macAddress?: string;
+  createdAt: string;
+  telemetry?: StorageTelemetryDto;
+  lastSeenUtc?: string;
+}
+
+export interface StorageNodesOverviewDto {
+  localStorage: StorageTelemetryDto;
+  remoteNodes: StorageNodeDto[];
+  upscalePlacementMode: StorageWritePlacementMode;
+  pinnedStorageNodeId?: string;
+  directStreamRedirect: boolean;
+}
+
+export interface DiscoveredStorageNodeDto {
+  nodeId: string;
+  nodeName: string;
+  baseUrl: string;
+  totalFreeBytes: number;
+  shareRootCount: number;
 }

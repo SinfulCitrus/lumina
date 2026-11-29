@@ -5,6 +5,7 @@ using Lumina.Server.Extensions;
 using Lumina.Server.Models;
 using Lumina.Server.Services;
 using Lumina.Server.Services.Compute;
+using Lumina.Server.Services.Storage;
 using Lumina.Server.Services.Upscaling;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -21,6 +22,7 @@ public class UpscaleController(
     UpscaleWorkerService worker,
     ComputeNodeRegistry computeRegistry,
     RemoteComputeClient remoteCompute,
+    StorageAccessService storageAccess,
     IEnumerable<IUpscaleEngine> engines) : ControllerBase
 {
     [HttpGet("presets")]
@@ -73,7 +75,7 @@ public class UpscaleController(
 
         var item = await db.MediaItems.Include(m => m.Versions).FirstOrDefaultAsync(m => m.Id == req.MediaItemId, ct);
         var source = item?.Versions.FirstOrDefault(v => v.IsOriginal) ?? item?.Versions.FirstOrDefault();
-        if (item is null || source is null || !System.IO.File.Exists(source.FilePath))
+        if (item is null || source is null || !await storageAccess.ExistsAsync(source.StorageNodeId, source.FilePath, ct))
             return NotFound(new { error = "Source media file not found." });
 
         var cfg = await settings.GetSettingsAsync();
@@ -92,10 +94,15 @@ public class UpscaleController(
 
         try
         {
+            string? directSourceUrl = source.StorageNodeId.HasValue
+                ? await storageAccess.BuildSignedReadUrlAsync(source.StorageNodeId.Value, source.FilePath, TimeSpan.FromMinutes(15), ct)
+                : null;
+            var extractInput = directSourceUrl ?? source.FilePath;
+
             // Extract clean MP4 sample clip for side-by-side Original view
             var extRes = await ProcessRunner.RunCaptureAsync(
                 cfg.FfmpegPath,
-                $"-y -ss {startStr} -t {durStr} -i \"{source.FilePath}\" -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -movflags +faststart \"{origClip}\"",
+                $"-y -ss {startStr} -t {durStr} -i \"{extractInput}\" -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -movflags +faststart \"{origClip}\"",
                 TimeSpan.FromSeconds(45),
                 cancellationToken: ct);
             if (extRes.ExitCode != 0 || !System.IO.File.Exists(origClip))
@@ -106,7 +113,7 @@ public class UpscaleController(
                 var reqBaseUrl = $"{Request.Scheme}://{Request.Host}";
                 var remoteBytes = await remoteCompute.GenerateRemotePreviewAsync(
                     remoteNode, source.Id, source.FilePath, preset.Id,
-                    start, dur, source.Width, source.Height, source.FrameRate, reqBaseUrl, ct);
+                    start, dur, source.Width, source.Height, source.FrameRate, reqBaseUrl, ct, directSourceUrl);
                 await System.IO.File.WriteAllBytesAsync(upscaledClip, remoteBytes, ct);
             }
             else
@@ -175,7 +182,7 @@ public class UpscaleController(
         foreach (var v in upscaled)
         {
             freedBytes += v.FileSizeBytes;
-            try { if (System.IO.File.Exists(v.FilePath)) System.IO.File.Delete(v.FilePath); } catch { }
+            try { await storageAccess.DeleteFileAsync(v.StorageNodeId, v.FilePath); } catch { }
         }
 
         db.MediaVersions.RemoveRange(upscaled);

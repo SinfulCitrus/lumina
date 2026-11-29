@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Lumina.Compute.Core;
 using Lumina.Server.Services.Compute;
+using Lumina.Server.Services.Storage;
 
 namespace Lumina.Server.Services;
 
@@ -25,6 +26,7 @@ public class HlsTranscodeManager : BackgroundService
     private readonly SettingsService _settings;
     private readonly ComputeNodeRegistry _computeRegistry;
     private readonly RemoteComputeClient _remoteCompute;
+    private readonly StorageAccessService _storageAccess;
     private readonly ILogger<HlsTranscodeManager> _logger;
     private readonly ConcurrentDictionary<string, HlsSession> _sessions = new();
 
@@ -32,11 +34,13 @@ public class HlsTranscodeManager : BackgroundService
         SettingsService settings,
         ComputeNodeRegistry computeRegistry,
         RemoteComputeClient remoteCompute,
+        StorageAccessService storageAccess,
         ILogger<HlsTranscodeManager> logger)
     {
         _settings = settings;
         _computeRegistry = computeRegistry;
         _remoteCompute = remoteCompute;
+        _storageAccess = storageAccess;
         _logger = logger;
     }
 
@@ -46,7 +50,8 @@ public class HlsTranscodeManager : BackgroundService
         string quality,
         int audioTrackIndex,
         CancellationToken ct,
-        string? requestBaseUrl = null)
+        string? requestBaseUrl = null,
+        Guid? sourceStorageNodeId = null)
     {
         var safeAudio = Math.Max(0, audioTrackIndex);
         var key = $"{versionId:N}_{quality}_a{safeAudio}";
@@ -56,6 +61,10 @@ public class HlsTranscodeManager : BackgroundService
             return existing;
         }
 
+        string? directSourceUrl = null;
+        if (sourceStorageNodeId.HasValue)
+            directSourceUrl = await _storageAccess.BuildSignedReadUrlAsync(sourceStorageNodeId.Value, sourceFilePath, TimeSpan.FromHours(6), ct);
+
         // Try offloading live HLS transcode to highest-priority online remote GPU node
         var remoteNode = await _computeRegistry.SelectNodeForWorkloadAsync(ComputeWorkloadType.HlsTranscoding, ct: ct);
         if (remoteNode is not null)
@@ -63,7 +72,7 @@ public class HlsTranscodeManager : BackgroundService
             try
             {
                 var remoteStarted = await _remoteCompute.StartRemoteHlsAsync(
-                    remoteNode, key, versionId, sourceFilePath, quality, safeAudio, requestBaseUrl, ct);
+                    remoteNode, key, versionId, sourceFilePath, quality, safeAudio, requestBaseUrl, ct, directSourceUrl);
 
                 var remoteSession = new HlsSession
                 {
@@ -83,6 +92,8 @@ public class HlsTranscodeManager : BackgroundService
                 _logger.LogWarning(ex, "Remote HLS offload to {Node} failed; falling back to local transcode.", remoteNode.Name);
             }
         }
+
+        var localFfmpegInput = directSourceUrl ?? sourceFilePath;
 
         var session = new HlsSession
         {
@@ -113,7 +124,7 @@ public class HlsTranscodeManager : BackgroundService
         var playlistPath = Path.Combine(session.OutputDir, "index.m3u8");
         var segmentPattern = Path.Combine(session.OutputDir, "seg_%05d.ts");
 
-        var args = $"-y -i \"{sourceFilePath}\" -map 0:v:0 -map 0:a:{safeAudio}? " +
+        var args = $"-y -i \"{localFfmpegInput}\" -map 0:v:0 -map 0:a:{safeAudio}? " +
                    $"-vf \"{scaleFilter}\" {videoCodecArgs} -pix_fmt yuv420p -g 48 -sc_threshold 0 " +
                    $"-c:a aac -b:a 192k -ac 2 " +
                    $"-f hls -hls_time 4 -hls_list_size 0 -hls_flags independent_segments " +

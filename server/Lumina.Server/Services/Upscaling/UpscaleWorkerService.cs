@@ -5,6 +5,7 @@ using Lumina.Server.Data;
 using Lumina.Server.Hubs;
 using Lumina.Server.Models;
 using Lumina.Server.Services.Compute;
+using Lumina.Server.Services.Storage;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,6 +19,7 @@ public class UpscaleWorkerService : BackgroundService
     private readonly SettingsService _settings;
     private readonly ComputeNodeRegistry _computeRegistry;
     private readonly RemoteComputeClient _remoteCompute;
+    private readonly StorageAccessService _storageAccess;
     private readonly IHubContext<EventsHub> _hub;
     private readonly ILogger<UpscaleWorkerService> _logger;
 
@@ -115,6 +117,7 @@ public class UpscaleWorkerService : BackgroundService
         SettingsService settings,
         ComputeNodeRegistry computeRegistry,
         RemoteComputeClient remoteCompute,
+        StorageAccessService storageAccess,
         IHubContext<EventsHub> hub,
         ILogger<UpscaleWorkerService> logger)
     {
@@ -124,6 +127,7 @@ public class UpscaleWorkerService : BackgroundService
         _settings = settings;
         _computeRegistry = computeRegistry;
         _remoteCompute = remoteCompute;
+        _storageAccess = storageAccess;
         _hub = hub;
         _logger = logger;
     }
@@ -220,7 +224,7 @@ public class UpscaleWorkerService : BackgroundService
             if (job == null || job.Status == UpscaleJobStatus.Cancelled) return;
 
             var sourceVersion = await db.MediaVersions.FindAsync([job.SourceVersionId], stoppingToken);
-            if (sourceVersion == null || !File.Exists(sourceVersion.FilePath))
+            if (sourceVersion == null || !await _storageAccess.ExistsAsync(sourceVersion.StorageNodeId, sourceVersion.FilePath, stoppingToken))
             {
                 job.Status = UpscaleJobStatus.Failed;
                 job.ErrorMessage = "Source video file not found.";
@@ -246,10 +250,8 @@ public class UpscaleWorkerService : BackgroundService
                 : ComputeEngineType.FfmpegNvenc;
             var remoteNode = await _computeRegistry.SelectNodeForWorkloadAsync(ComputeWorkloadType.Upscaling, coreEngine, stoppingToken);
 
-            var cfg = await _settings.GetSettingsAsync();
-            var itemOutDir = Path.Combine(cfg.ManagedOutputDir, job.MediaItemId.ToString("N"));
-            Directory.CreateDirectory(itemOutDir);
-            var outFile = Path.Combine(itemOutDir, $"{preset.Id}_{job.Id.ToString("N")[..8]}.mp4");
+            var target = await _storageAccess.ResolveUpscaleOutputTargetAsync(
+                sourceVersion.StorageNodeId, job.MediaItemId, preset.Id, job.Id, stoppingToken);
 
             IUpscaleEngine? localEngine = null;
             if (remoteNode is null)
@@ -302,45 +304,78 @@ public class UpscaleWorkerService : BackgroundService
             string finalOutputPath;
             if (remoteNode is not null)
             {
+                string? directSourceUrl = sourceVersion.StorageNodeId.HasValue
+                    ? await _storageAccess.BuildSignedReadUrlAsync(sourceVersion.StorageNodeId.Value, sourceVersion.FilePath, TimeSpan.FromHours(6), jobCts.Token)
+                    : null;
+
                 finalOutputPath = await _remoteCompute.RunRemoteUpscaleAsync(
                     remoteNode,
                     job.Id,
                     sourceVersion.Id,
                     sourceVersion.FilePath,
                     preset.Id,
-                    outFile,
+                    target.TargetFilePath,
                     job.MediaItem.DurationSeconds > 0 ? job.MediaItem.DurationSeconds : 10,
                     sourceVersion.Width,
                     sourceVersion.Height,
                     sourceVersion.FrameRate,
                     p => HandleProgress(new UpscaleProgressUpdate(p.ProgressPercent, p.Stage, p.Fps, p.EtaSeconds)),
-                    jobCts.Token);
+                    jobCts.Token,
+                    directSourceUrl,
+                    target.SignedWriteUrl);
             }
             else
             {
-                var req = new UpscaleRequest(
-                    JobId: job.Id,
-                    SourceFilePath: sourceVersion.FilePath,
-                    OutputFilePath: outFile,
-                    DurationSeconds: job.MediaItem.DurationSeconds > 0 ? job.MediaItem.DurationSeconds : 10,
-                    SourceWidth: sourceVersion.Width,
-                    SourceHeight: sourceVersion.Height,
-                    FrameRate: sourceVersion.FrameRate,
-                    Preset: preset);
+                var localInput = sourceVersion.StorageNodeId.HasValue
+                    ? await _storageAccess.BuildSignedReadUrlAsync(sourceVersion.StorageNodeId.Value, sourceVersion.FilePath, TimeSpan.FromHours(6), jobCts.Token)
+                    : sourceVersion.FilePath;
+                var localTempOut = target.TargetNodeId.HasValue
+                    ? Path.Combine(Path.GetTempPath(), $"lumina_up_{job.Id:N}.mp4")
+                    : target.TargetFilePath;
 
-                var progress = new Progress<UpscaleProgressUpdate>(HandleProgress);
-                var result = await localEngine!.UpscaleAsync(req, progress, jobCts.Token);
-                finalOutputPath = result.OutputFilePath;
+                try
+                {
+                    var req = new UpscaleRequest(
+                        JobId: job.Id,
+                        SourceFilePath: localInput,
+                        OutputFilePath: localTempOut,
+                        DurationSeconds: job.MediaItem.DurationSeconds > 0 ? job.MediaItem.DurationSeconds : 10,
+                        SourceWidth: sourceVersion.Width,
+                        SourceHeight: sourceVersion.Height,
+                        FrameRate: sourceVersion.FrameRate,
+                        Preset: preset);
+
+                    var progress = new Progress<UpscaleProgressUpdate>(HandleProgress);
+                    var result = await localEngine!.UpscaleAsync(req, progress, jobCts.Token);
+
+                    if (target.TargetNodeId.HasValue)
+                    {
+                        await _storageAccess.UploadFileToNodeAsync(target.TargetNodeId.Value, target.TargetFilePath, result.OutputFilePath, jobCts.Token);
+                        finalOutputPath = target.TargetFilePath;
+                    }
+                    else
+                    {
+                        finalOutputPath = result.OutputFilePath;
+                    }
+                }
+                finally
+                {
+                    if (target.TargetNodeId.HasValue)
+                    {
+                        try { if (File.Exists(localTempOut)) File.Delete(localTempOut); } catch { }
+                    }
+                }
             }
 
             // Probe resulting upscaled file & register as a new MediaVersion
-            var probed = await _ffprobe.ProbeAsync(finalOutputPath, stoppingToken);
+            var probed = await _storageAccess.ProbeAsync(target.TargetNodeId, finalOutputPath, _ffprobe, stoppingToken);
             var heightLabel = probed.Height > 0 ? $"{probed.Height}p" : $"{job.TargetHeight}p";
             var newVersion = new MediaVersion
             {
                 MediaItemId = job.MediaItemId,
                 Label = $"Upscaled {heightLabel} ({preset.Badge})",
                 FilePath = finalOutputPath,
+                StorageNodeId = target.TargetNodeId,
                 IsOriginal = false,
                 UpscalePreset = preset.Id,
                 Width = probed.Width,

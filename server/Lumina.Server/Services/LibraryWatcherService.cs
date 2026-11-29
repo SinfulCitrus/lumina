@@ -54,6 +54,7 @@ public sealed class LibraryWatcherService(
 
         foreach (var lib in libs)
         {
+            if (lib.StorageNodeId.HasValue) continue;
             if (_watchers.ContainsKey(lib.Id) || !Directory.Exists(lib.Path)) continue;
             try
             {

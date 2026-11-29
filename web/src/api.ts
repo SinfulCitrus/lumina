@@ -7,6 +7,7 @@ import type {
   ComputeNodeDto,
   ComputeNodesOverviewDto,
   DiscoveredComputeNodeDto,
+  DiscoveredStorageNodeDto,
   DownloadFileEntryDto,
   DownloadJobDto,
   DownloadOverridesDto,
@@ -24,6 +25,9 @@ import type {
   SeriesDetailDto,
   SeriesSummaryDto,
   SettingsDto,
+  StorageNodeDto,
+  StorageNodesOverviewDto,
+  StorageWritePlacementMode,
   SystemInfoDto,
   TorrentInspectResponse,
   UpscaleJobDto,
@@ -97,6 +101,7 @@ export const api = {
     autoUpscaleEnabled?: boolean;
     defaultUpscalePreset?: string;
     autoUpscaleMaxSourceHeight?: number;
+    storageNodeId?: string;
   }) => request<LibraryDto>('/api/v1/libraries', { method: 'POST', body: JSON.stringify(body) }),
   deleteLibrary: (id: string) => request<void>(`/api/v1/libraries/${id}`, { method: 'DELETE' }),
   switchLibraryType: (id: string, type: LibraryType) =>
@@ -104,8 +109,13 @@ export const api = {
   aiReclassifyLibrary: (id: string) =>
     request<{ status: string; reclassifiedCount: number }>(`/api/v1/libraries/${id}/ai-reclassify`, { method: 'POST' }),
   scanLibrary: (id: string) => request<{ status: string }>(`/api/v1/libraries/${id}/scan`, { method: 'POST' }),
-  browseFs: (path?: string) =>
-    request<BrowseFsResponse>(`/api/v1/libraries/browse-fs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  browseFs: (path?: string, storageNodeId?: string) => {
+    const q = new URLSearchParams();
+    if (path) q.set('path', path);
+    if (storageNodeId) q.set('storageNodeId', storageNodeId);
+    const qs = q.toString();
+    return request<BrowseFsResponse>(`/api/v1/libraries/browse-fs${qs ? `?${qs}` : ''}`);
+  },
 
   // Media
   getHome: () => request<HomeFeedDto>('/api/v1/media/home'),
@@ -399,6 +409,46 @@ export const api = {
     request<{ sent: boolean; message: string }>(`/api/v1/compute/nodes/${id}/wake`, { method: 'POST' }),
   updateComputeSettings: (patch: { allowLocalFallback?: boolean; advertiseServerUrl?: string }) =>
     request<void>('/api/v1/compute/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    }),
+
+  // Distributed Storage Nodes (Admin-only)
+  getStorageNodes: () => request<StorageNodesOverviewDto>('/api/v1/storage-nodes'),
+  discoverStorageNodes: () => request<DiscoveredStorageNodeDto[]>('/api/v1/storage-nodes/discover', { method: 'POST' }),
+  testStorageNode: (baseUrl: string, apiKey: string) =>
+    request<{ connected: boolean; message: string }>('/api/v1/storage-nodes/test', {
+      method: 'POST',
+      body: JSON.stringify({ baseUrl, apiKey })
+    }),
+  createStorageNode: (body: {
+    name: string;
+    baseUrl: string;
+    apiKey: string;
+    priority?: number;
+    allowUpscaleOutputs?: boolean;
+    allowDownloadImports?: boolean;
+    macAddress?: string;
+  }) =>
+    request<StorageNodeDto>('/api/v1/storage-nodes', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  updateStorageNode: (id: string, patch: Record<string, unknown>) =>
+    request<StorageNodeDto>(`/api/v1/storage-nodes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    }),
+  deleteStorageNode: (id: string) => request<void>(`/api/v1/storage-nodes/${id}`, { method: 'DELETE' }),
+  wakeStorageNode: (id: string) =>
+    request<{ sent: boolean; message: string }>(`/api/v1/storage-nodes/${id}/wake`, { method: 'POST' }),
+  updateStorageSettings: (patch: {
+    upscalePlacementMode?: StorageWritePlacementMode;
+    pinnedStorageNodeId?: string;
+    clearPinnedStorageNode?: boolean;
+    directStreamRedirect?: boolean;
+  }) =>
+    request<void>('/api/v1/storage-nodes/settings', {
       method: 'PUT',
       body: JSON.stringify(patch)
     })
