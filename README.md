@@ -37,3 +37,7 @@ chmod +x install.sh
 - `web/`: React 18 + Vite + TypeScript + Tailwind CSS cinema UI (builds into `server/Lumina.Server/wwwroot/`).
 - `android-tv/`: Kotlin + Jetpack Compose for TV + Media3 ExoPlayer companion app scaffold.
 - `server/Lumina.Tests`: xUnit automated test suite (media scanning, auth, streaming, Downloads security/VPN guard, and distributed GPU compute E2E).
+
+## License
+Released under the [MIT License](LICENSE). Intended for self-hosted, legally obtained media on a trusted LAN.
+
