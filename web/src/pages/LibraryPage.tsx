@@ -1,25 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderPlus,
   FolderTree,
   LayoutGrid,
   List,
   MoreVertical,
+  Plus,
   Search,
   Sparkles,
   Trash2,
   X
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isOfflineError } from '../api';
 import { MediaCard, SeriesCard } from '../components/MediaCard';
+import { QuickAddLibraryModal } from '../components/QuickAddLibraryModal';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { useAuth } from '../context/AuthContext';
-import type { MediaItemSummaryDto, SeriesSummaryDto } from '../types';
+import { useEvents } from '../context/EventsContext';
+import type { LibraryDto, MediaItemSummaryDto, SeriesSummaryDto } from '../types';
 
 export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({ mode }) => {
   const { user } = useAuth();
+  const { reconnectCount, offline: eventsOffline, lastLibraryUpdate } = useEvents();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || searchParams.get('search') || '';
   const [search, setSearch] = useState(urlQuery);
@@ -32,12 +38,39 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
   const [openFolderMenu, setOpenFolderMenu] = useState<string | null>(null);
   const [items, setItems] = useState<MediaItemSummaryDto[]>([]);
   const [series, setSeries] = useState<SeriesSummaryDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [offlineError, setOfflineError] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
+
+  // Create new TV Shows group modal state
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupTitle, setNewGroupTitle] = useState('');
+  const [newGroupOverview, setNewGroupOverview] = useState('');
+  const [newGroupLibraryId, setNewGroupLibraryId] = useState('');
+  const [tvLibraries, setTvLibraries] = useState<LibraryDto[]>([]);
+  const [createGroupError, setCreateGroupError] = useState<string | null>(null);
+  const [creatingGroup, setCreatingGroup] = useState(false);
 
   // Series quick-action modals from 3-dot dropdown
   const [renamingSeries, setRenamingSeries] = useState<SeriesSummaryDto | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [mergingSeries, setMergingSeries] = useState<SeriesSummaryDto | null>(null);
   const [mergeTargetId, setMergeTargetId] = useState('');
+
+  const openCreateGroupModal = () => {
+    setNewGroupTitle('');
+    setNewGroupOverview('');
+    setCreateGroupError(null);
+    setShowCreateGroup(true);
+    api
+      .getLibraries()
+      .then((libs) => {
+        const tv = libs.filter((l) => l.type === 'TvShows');
+        setTvLibraries(tv);
+        setNewGroupLibraryId(tv[0]?.id || '');
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     setSearch(urlQuery);
@@ -50,23 +83,49 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
   }, [search]);
 
   const reloadData = () => {
+    setLoading(true);
     if (mode === 'movies') {
       api
         .getItems({ type: 'Movies', search: debouncedSearch || undefined, upscaledOnly, sort })
-        .then(setItems);
+        .then((res) => {
+          setItems(res);
+          setOfflineError(false);
+        })
+        .catch((err) => {
+          if (isOfflineError(err)) setOfflineError(true);
+        })
+        .finally(() => setLoading(false));
       setSeries([]);
     } else if (mode === 'shows') {
-      api.getSeries({ search: debouncedSearch || undefined }).then(setSeries);
+      api
+        .getSeries({ search: debouncedSearch || undefined })
+        .then((res) => {
+          setSeries(res);
+          setOfflineError(false);
+        })
+        .catch((err) => {
+          if (isOfflineError(err)) setOfflineError(true);
+        })
+        .finally(() => setLoading(false));
       setItems([]);
     } else {
-      api
-        .getItems({ search: debouncedSearch || undefined, upscaledOnly, sort })
-        .then(setItems);
-      api.getSeries({ search: debouncedSearch || undefined }).then(setSeries);
+      Promise.all([
+        api.getItems({ search: debouncedSearch || undefined, upscaledOnly, sort }),
+        api.getSeries({ search: debouncedSearch || undefined })
+      ])
+        .then(([itRes, serRes]) => {
+          setItems(itRes);
+          setSeries(serRes);
+          setOfflineError(false);
+        })
+        .catch((err) => {
+          if (isOfflineError(err)) setOfflineError(true);
+        })
+        .finally(() => setLoading(false));
     }
   };
 
-  useEffect(reloadData, [mode, debouncedSearch, upscaledOnly, sort]);
+  useEffect(reloadData, [mode, debouncedSearch, upscaledOnly, sort, lastLibraryUpdate, reconnectCount]);
 
   const folderGroups = useMemo(() => {
     const map = new Map<string, MediaItemSummaryDto[]>();
@@ -212,15 +271,86 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
             <option value="year">Release Year</option>
             <option value="rating">Rating</option>
           </select>
+
+          {user?.isAdmin && (mode === 'movies' || mode === 'shows') && (
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              <FolderPlus className="h-3.5 w-3.5" /> Add Folder
+            </button>
+          )}
+
+          {user?.isAdmin && mode === 'shows' && (
+            <button
+              type="button"
+              onClick={openCreateGroupModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              <Plus className="h-3.5 w-3.5" /> New Group
+            </button>
+          )}
         </div>
       </div>
 
       {/* Series section (with 3-dot management menu for admins) */}
-      {(mode === 'shows' || (mode === 'search' && displayedSeries.length > 0)) && (
+      {(offlineError || (eventsOffline && items.length === 0 && series.length === 0)) ? (
+        <ServerOfflineState onRetry={reloadData} />
+      ) : loading && items.length === 0 && series.length === 0 ? (
+        <div className="py-16 text-center text-slate-400 text-sm">
+          {mode === 'movies' ? 'Loading movies...' : mode === 'shows' ? 'Loading TV shows...' : 'Searching library...'}
+        </div>
+      ) : (
+        <>
+          {(mode === 'shows' || (mode === 'search' && displayedSeries.length > 0)) && (
         <section className="space-y-4">
           {mode === 'search' && <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">TV Shows</h2>}
           {displayedSeries.length === 0 ? (
-            <div className="py-16 text-center text-slate-400 text-sm">No TV shows match your filters.</div>
+            debouncedSearch || upscaledOnly ? (
+              <div className="py-16 text-center space-y-3">
+                <div className="text-slate-400 text-sm">No TV shows match your filters.</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setUpscaledOnly(false);
+                  }}
+                  className="rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Clear Filters
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center py-20 px-6 text-center">
+                <div className="rounded-2xl bg-indigo-500/15 border border-indigo-500/30 p-4 mb-4">
+                  <FolderPlus className="h-10 w-10 text-indigo-400" />
+                </div>
+                <h2 className="text-xl font-bold text-white">No TV shows added yet</h2>
+                <p className="mt-1.5 max-w-md text-xs text-slate-400">
+                  {user?.isAdmin
+                    ? 'Add a TV Shows or Anime folder so Lumina can organize seasons and episodes automatically.'
+                    : 'No TV Shows libraries have been added yet. Ask an admin to add a folder.'}
+                </p>
+                {user?.isAdmin && (
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModal(true)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" /> Add TV Shows Folder
+                    </button>
+                    <Link
+                      to="/settings#settings-libraries"
+                      className="rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2 text-xs font-semibold text-slate-200"
+                    >
+                      Library Settings
+                    </Link>
+                  </div>
+                )}
+              </div>
+            )
           ) : mode === 'shows' && showsView === 'list' ? (
             <div className="space-y-2.5">
               {displayedSeries.map((s) => (
@@ -228,16 +358,16 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
                   key={s.id}
                   className="flex items-center gap-4 rounded-xl bg-surface/80 border border-white/5 p-3 hover:border-indigo-400/40 transition-colors"
                 >
-                  <a href={`/series/${s.id}`} className="w-12 h-16 rounded-lg overflow-hidden bg-card shrink-0">
+                  <Link to={`/series/${s.id}`} className="w-12 h-16 rounded-lg overflow-hidden bg-card shrink-0">
                     {s.posterUrl && <img src={s.posterUrl} alt={s.title} className="h-full w-full object-cover" />}
-                  </a>
-                  <a href={`/series/${s.id}`} className="flex-1 min-w-0">
+                  </Link>
+                  <Link to={`/series/${s.id}`} className="flex-1 min-w-0">
                     <div className="font-semibold text-white truncate hover:text-indigo-300">{s.title}</div>
                     <div className="text-xs text-slate-400 mt-0.5">
                       {s.seasonCount} {s.seasonCount === 1 ? 'Season' : 'Seasons'} · {s.episodeCount} eps
                       {s.year ? ` · ${s.year}` : ''}
                     </div>
-                  </a>
+                  </Link>
                   {s.hasUpscaledEpisodes && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-300">
                       <Sparkles className="h-3 w-3" /> Upscaled
@@ -321,7 +451,52 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
       {mode !== 'shows' && (
         items.length === 0 ? (
           mode === 'movies' || series.length === 0 ? (
-            <div className="py-16 text-center text-slate-400 text-sm">No videos match your filters.</div>
+            debouncedSearch || upscaledOnly ? (
+              <div className="py-16 text-center space-y-3">
+                <div className="text-slate-400 text-sm">No videos match your filters.</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setUpscaledOnly(false);
+                  }}
+                  className="rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Clear Filters
+                </button>
+              </div>
+            ) : mode === 'movies' ? (
+              <div className="flex flex-col items-center justify-center py-20 px-6 text-center">
+                <div className="rounded-2xl bg-indigo-500/15 border border-indigo-500/30 p-4 mb-4">
+                  <FolderPlus className="h-10 w-10 text-indigo-400" />
+                </div>
+                <h2 className="text-xl font-bold text-white">No movies added yet</h2>
+                <p className="mt-1.5 max-w-md text-xs text-slate-400">
+                  {user?.isAdmin
+                    ? 'Add a Movies folder from your PC or a paired Storage Node to start streaming and upscaling.'
+                    : 'No Movies libraries have been added yet. Ask an admin to add a folder.'}
+                </p>
+                {user?.isAdmin && (
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModal(true)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" /> Add Movies Folder
+                    </button>
+                    <Link
+                      to="/settings#settings-libraries"
+                      className="rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2 text-xs font-semibold text-slate-200"
+                    >
+                      Library Settings
+                    </Link>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-16 text-center text-slate-400 text-sm">Nothing added yet.</div>
+            )
           ) : null
         ) : showGrouped ? (
           <div className="space-y-8">
@@ -405,6 +580,142 @@ export const LibraryPage: React.FC<{ mode: 'movies' | 'shows' | 'search' }> = ({
             </div>
           </section>
         )
+      )}
+        </>
+      )}
+
+      {showAddModal && (
+        <QuickAddLibraryModal
+          defaultType={mode === 'shows' ? 'TvShows' : 'Movies'}
+          onClose={() => setShowAddModal(false)}
+          onAdded={() => {
+            setShowAddModal(false);
+            reloadData();
+          }}
+        />
+      )}
+
+      {/* Create New Group Modal */}
+      {showCreateGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-surface border border-white/10 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-white">New TV Show / Video Group</h3>
+              <button type="button" onClick={() => setShowCreateGroup(false)} className="text-slate-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {tvLibraries.length === 0 ? (
+              <div className="space-y-4 text-xs text-slate-300">
+                <p className="text-slate-400">
+                  Add a TV Shows library folder first so Lumina knows which library this group belongs to.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateGroup(false)}
+                    className="rounded-lg px-4 py-2 text-xs text-slate-300 hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCreateGroup(false);
+                      setShowAddModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" /> Add TV Shows Folder
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newGroupTitle.trim()) return;
+                  setCreatingGroup(true);
+                  setCreateGroupError(null);
+                  try {
+                    await api.createSeries({
+                      title: newGroupTitle.trim(),
+                      libraryId: newGroupLibraryId || undefined,
+                      overview: newGroupOverview.trim() || undefined
+                    });
+                    setShowCreateGroup(false);
+                    reloadData();
+                  } catch (err: unknown) {
+                    setCreateGroupError(err instanceof Error ? err.message : 'Failed to create group');
+                  } finally {
+                    setCreatingGroup(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                {createGroupError && (
+                  <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-200">
+                    {createGroupError}
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Group Name</label>
+                  <input
+                    autoFocus
+                    required
+                    value={newGroupTitle}
+                    onChange={(e) => setNewGroupTitle(e.target.value)}
+                    placeholder="e.g. Frieren: Beyond Journey's End"
+                    className="w-full rounded-xl bg-obsidian border border-white/15 px-3.5 py-2.5 text-sm text-white focus:border-indigo-400 focus:outline-none"
+                  />
+                </div>
+                {tvLibraries.length > 1 && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Library</label>
+                    <select
+                      value={newGroupLibraryId}
+                      onChange={(e) => setNewGroupLibraryId(e.target.value)}
+                      className="w-full rounded-xl bg-obsidian border border-white/15 px-3.5 py-2.5 text-sm text-white"
+                    >
+                      {tvLibraries.map((lib) => (
+                        <option key={lib.id} value={lib.id}>
+                          {lib.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Description (optional)</label>
+                  <textarea
+                    rows={2}
+                    value={newGroupOverview}
+                    onChange={(e) => setNewGroupOverview(e.target.value)}
+                    placeholder="Optional notes or synopsis..."
+                    className="w-full rounded-xl bg-obsidian border border-white/15 px-3.5 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateGroup(false)}
+                    className="rounded-lg px-4 py-2 text-xs text-slate-300 hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creatingGroup || !newGroupTitle.trim()}
+                    className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    {creatingGroup ? 'Creating...' : 'Create Group'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Rename Group Modal */}

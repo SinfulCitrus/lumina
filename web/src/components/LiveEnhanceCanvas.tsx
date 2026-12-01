@@ -47,13 +47,18 @@ void main() {
   outColor = vec4(sharpened, 1.0);
 }`;
 
+type VideoWithVfc = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+
 export const LiveEnhanceCanvas: React.FC<LiveEnhanceCanvasProps> = ({ videoRef, enabled, strength = 0.75 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
     const canvas = canvasRef.current;
-    const video = videoRef.current;
+    const video = videoRef.current as VideoWithVfc | null;
     if (!canvas || !video) return;
 
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
@@ -66,10 +71,14 @@ export const LiveEnhanceCanvas: React.FC<LiveEnhanceCanvasProps> = ({ videoRef, 
       return s;
     };
 
+    const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
     const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT_SRC));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG_SRC));
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
     gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
     gl.useProgram(prog);
 
     const buf = gl.createBuffer();
@@ -89,46 +98,116 @@ export const LiveEnhanceCanvas: React.FC<LiveEnhanceCanvasProps> = ({ videoRef, 
     const texelLoc = gl.getUniformLocation(prog, 'u_texel');
     const strengthLoc = gl.getUniformLocation(prog, 'u_strength');
 
-    let rafId = 0;
-    const render = () => {
-      if (video.readyState >= 2 && video.videoWidth > 0) {
-        const w = Math.min(video.clientWidth * window.devicePixelRatio, 3840) || video.videoWidth;
-        const h = Math.min(video.clientHeight * window.devicePixelRatio, 2160) || video.videoHeight;
-        if (canvas.width !== Math.round(w) || canvas.height !== Math.round(h)) {
-          canvas.width = Math.round(w);
-          canvas.height = Math.round(h);
-          gl.viewport(0, 0, canvas.width, canvas.height);
-        }
-
-        // Preserve aspect ratio letterbox inside canvas
-        const vidAspect = video.videoWidth / video.videoHeight;
-        const canAspect = canvas.width / canvas.height;
-        let vw = canvas.width, vh = canvas.height, vx = 0, vy = 0;
-        if (vidAspect > canAspect) {
-          vh = Math.round(canvas.width / vidAspect);
-          vy = Math.round((canvas.height - vh) / 2);
-        } else {
-          vw = Math.round(canvas.height * vidAspect);
-          vx = Math.round((canvas.width - vw) / 2);
-        }
-
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.clearColor(0, 0, 0, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.viewport(vx, vy, vw, vh);
-
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        gl.uniform2f(texelLoc, 1.0 / video.videoWidth, 1.0 / video.videoHeight);
-        gl.uniform1f(strengthLoc, strength);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    let displayW = canvas.clientWidth || video.clientWidth || 1280;
+    let displayH = canvas.clientHeight || video.clientHeight || 720;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        displayW = rect.width;
+        displayH = rect.height;
       }
-      rafId = requestAnimationFrame(render);
+    });
+    ro.observe(canvas);
+
+    let rafId = 0;
+    let vfcId = 0;
+    let disposed = false;
+    let lastRenderedTime = -1;
+
+    const drawFrame = () => {
+      if (disposed || document.hidden || video.readyState < 2 || video.videoWidth <= 0) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(Math.min(displayW * dpr, 3840)) || video.videoWidth;
+      const h = Math.round(Math.min(displayH * dpr, 2160)) || video.videoHeight;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+
+      // Preserve aspect ratio letterbox inside canvas
+      const vidAspect = video.videoWidth / video.videoHeight;
+      const canAspect = canvas.width / canvas.height;
+      let vw = canvas.width;
+      let vh = canvas.height;
+      let vx = 0;
+      let vy = 0;
+      if (vidAspect > canAspect) {
+        vh = Math.round(canvas.width / vidAspect);
+        vy = Math.round((canvas.height - vh) / 2);
+      } else {
+        vw = Math.round(canvas.height * vidAspect);
+        vx = Math.round((canvas.width - vw) / 2);
+      }
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.viewport(vx, vy, vw, vh);
+
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      gl.uniform2f(texelLoc, 1.0 / video.videoWidth, 1.0 / video.videoHeight);
+      gl.uniform1f(strengthLoc, strength);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      lastRenderedTime = video.currentTime;
     };
 
-    rafId = requestAnimationFrame(render);
+    const usesVfc = typeof video.requestVideoFrameCallback === 'function';
+
+    const onVfc = () => {
+      if (disposed) return;
+      drawFrame();
+      if (!video.paused && !video.ended && !document.hidden) {
+        vfcId = video.requestVideoFrameCallback!(onVfc);
+      } else {
+        vfcId = 0;
+      }
+    };
+
+    const onRaf = () => {
+      if (disposed) return;
+      if (!document.hidden && (!video.paused || lastRenderedTime !== video.currentTime)) {
+        drawFrame();
+      }
+      if (!video.paused && !video.ended && !document.hidden) {
+        rafId = requestAnimationFrame(onRaf);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const kick = () => {
+      if (disposed || document.hidden) return;
+      drawFrame();
+      if (usesVfc) {
+        if (!vfcId && !video.paused && !video.ended) {
+          vfcId = video.requestVideoFrameCallback!(onVfc);
+        }
+      } else if (!rafId && !video.paused && !video.ended) {
+        rafId = requestAnimationFrame(onRaf);
+      }
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden) kick();
+    };
+
+    video.addEventListener('play', kick);
+    video.addEventListener('seeked', drawFrame);
+    video.addEventListener('loadeddata', drawFrame);
+    document.addEventListener('visibilitychange', onVisibility);
+    kick();
+
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      ro.disconnect();
+      video.removeEventListener('play', kick);
+      video.removeEventListener('seeked', drawFrame);
+      video.removeEventListener('loadeddata', drawFrame);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (vfcId && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(vfcId);
       gl.deleteTexture(tex);
       gl.deleteBuffer(buf);
       gl.deleteProgram(prog);

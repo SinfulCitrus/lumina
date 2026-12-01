@@ -147,6 +147,8 @@ public sealed class ComputeHlsRunner : IDisposable
                 session.Process.Kill(entireProcessTree: true);
         }
         catch { }
+        try { session.Process?.Dispose(); }
+        catch { }
         try
         {
             if (Directory.Exists(session.OutputDir))

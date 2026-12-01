@@ -43,8 +43,17 @@ export const ComputeNodesSection: React.FC<{ onMessage?: (msg: string) => void }
 
   useEffect(() => {
     load();
-    const t = window.setInterval(load, 8000);
-    return () => window.clearInterval(t);
+    const t = window.setInterval(() => {
+      if (!document.hidden) load();
+    }, 20000);
+    const onVis = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
   const handleScanLan = async () => {

@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   Folder,
+  FolderOpen,
   Gauge,
   HardDrive,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Video
 } from 'lucide-react';
 import { api } from '../api';
+import { FolderPickerModal } from './FolderPickerModal';
 import type {
   DownloadPolicyDto,
   DownloadTransferMode,
@@ -33,6 +35,7 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
   const [form, setForm] = useState<DownloadPolicyDto | null>(null);
   const [qbitPassword, setQbitPassword] = useState('');
   const [interfaces, setInterfaces] = useState<NetworkInterfaceInfoDto[]>([]);
+  const [pickerTarget, setPickerTarget] = useState<'staging' | 'watch' | null>(null);
   const [saving, setSaving] = useState(false);
   const [testingQbit, setTestingQbit] = useState(false);
   const [qbitTest, setQbitTest] = useState<QBittorrentTestResultDto | null>(null);
@@ -108,9 +111,9 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       </div>
 
       {/* Security & Privacy */}
-      <div className="rounded-xl bg-emerald-950/20 border border-emerald-500/25 p-4 space-y-3">
-        <div className="flex items-center gap-2 font-bold text-emerald-300 text-sm">
-          <ShieldCheck className="h-4 w-4" /> Security & Privacy
+      <div className="rounded-xl bg-obsidian/50 border border-white/10 p-4 space-y-3">
+        <div className="flex items-center gap-2 font-bold text-white text-sm">
+          <ShieldCheck className="h-4 w-4 text-indigo-400" /> Security & Privacy
         </div>
 
         <label className="flex items-center justify-between gap-3 cursor-pointer">
@@ -213,11 +216,20 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
         </div>
         <div>
           <label className="block text-slate-400 mb-1">Staging Directory (keeps incomplete files out of libraries)</label>
-          <input
-            value={form.stagingDir}
-            onChange={(e) => setForm({ ...form, stagingDir: e.target.value })}
-            className="w-full rounded-xl bg-obsidian border border-white/15 px-3 py-2 text-white font-mono"
-          />
+          <div className="flex gap-2">
+            <input
+              value={form.stagingDir}
+              onChange={(e) => setForm({ ...form, stagingDir: e.target.value })}
+              className="flex-1 rounded-xl bg-obsidian border border-white/15 px-3 py-2 text-white font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => setPickerTarget('staging')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-2 font-semibold text-white shrink-0"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> Browse
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
@@ -269,12 +281,21 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
             <Folder className="h-3.5 w-3.5 text-amber-400" /> Auto-queue <code className="font-mono">.torrent</code> files dropped in Watch Folder
           </label>
           {form.watchFolderEnabled && (
-            <input
-              value={form.watchFolderPath}
-              onChange={(e) => setForm({ ...form, watchFolderPath: e.target.value })}
-              placeholder="C:\Users\...\Downloads\torrents"
-              className="w-full rounded-xl bg-obsidian border border-white/15 px-3 py-2 text-white font-mono"
-            />
+            <div className="flex gap-2">
+              <input
+                value={form.watchFolderPath}
+                onChange={(e) => setForm({ ...form, watchFolderPath: e.target.value })}
+                placeholder="C:\Users\...\Downloads\torrents"
+                className="flex-1 rounded-xl bg-obsidian border border-white/15 px-3 py-2 text-white font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setPickerTarget('watch')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-2 font-semibold text-white shrink-0"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> Browse
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -282,7 +303,7 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       {/* Bandwidth & Schedule */}
       <div className="rounded-xl bg-obsidian/50 border border-white/10 p-4 space-y-3">
         <div className="flex items-center gap-2 font-bold text-white text-sm">
-          <Gauge className="h-4 w-4 text-sky-400" /> Bandwidth & Schedule
+          <Gauge className="h-4 w-4 text-indigo-400" /> Bandwidth & Schedule
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -352,7 +373,7 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       {/* Torrent Engine & qBittorrent Bridge */}
       <div className="rounded-xl bg-obsidian/50 border border-white/10 p-4 space-y-3">
         <div className="flex items-center gap-2 font-bold text-white text-sm">
-          <Magnet className="h-4 w-4 text-fuchsia-400" /> Torrent Engine & qBittorrent Bridge
+          <Magnet className="h-4 w-4 text-indigo-400" /> Torrent Engine & qBittorrent Bridge
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -452,7 +473,7 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       {/* Post-Download Automation */}
       <div className="rounded-xl bg-obsidian/50 border border-white/10 p-4 space-y-3">
         <div className="flex items-center gap-2 font-bold text-white text-sm">
-          <Sparkles className="h-4 w-4 text-amber-400" /> Post-Download Automation
+          <Sparkles className="h-4 w-4 text-indigo-400" /> Post-Download Automation
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {[
@@ -543,7 +564,7 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       {/* Web Video (yt-dlp) */}
       <div className="rounded-xl bg-obsidian/50 border border-white/10 p-4 space-y-3">
         <div className="flex items-center gap-2 font-bold text-white text-sm">
-          <Video className="h-4 w-4 text-rose-400" /> Web Video (yt-dlp) Defaults
+          <Video className="h-4 w-4 text-indigo-400" /> Web Video (yt-dlp) Defaults
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <select
@@ -575,6 +596,23 @@ export const DownloadSettingsSection: React.FC<Props> = ({ libraries, presets, o
       >
         <Save className="h-4 w-4" /> {saving ? 'Saving...' : 'Save Download Settings'}
       </button>
+
+      {pickerTarget && (
+        <FolderPickerModal
+          title={pickerTarget === 'staging' ? 'Select Download Staging Directory' : 'Select .torrent Watch Folder'}
+          initialPath={(pickerTarget === 'staging' ? form.stagingDir : form.watchFolderPath) || undefined}
+          showMediaPreview={false}
+          onClose={() => setPickerTarget(null)}
+          onSelect={(chosenPath) => {
+            if (pickerTarget === 'staging') {
+              setForm({ ...form, stagingDir: chosenPath });
+            } else {
+              setForm({ ...form, watchFolderPath: chosenPath });
+            }
+            setPickerTarget(null);
+          }}
+        />
+      )}
     </section>
   );
 };

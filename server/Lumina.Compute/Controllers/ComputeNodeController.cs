@@ -17,7 +17,7 @@ public class ComputeNodeController(
     public async Task<ActionResult<NodeTelemetryDto>> GetTelemetry(CancellationToken ct)
     {
         var cfg = config.GetConfigSnapshot();
-        var gpu = await config.GetGpuTelemetryAsync(forceRefresh: true, ct);
+        var gpu = await config.GetGpuTelemetryAsync(forceRefresh: false, ct);
         var (_, gamingPaused, reason) = config.EvaluateCanRun(gpu);
 
         return Ok(new NodeTelemetryDto(

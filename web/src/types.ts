@@ -255,10 +255,22 @@ export interface UpscaleJobDto {
   assignedNodeName?: string;
 }
 
+export interface DirectoryEntryDto {
+  name: string;
+  fullPath: string;
+  videoCount?: number;
+  isDrive?: boolean;
+  freeBytes?: number;
+  totalBytes?: number;
+}
+
 export interface BrowseFsResponse {
   currentPath?: string;
   parentPath?: string;
-  directories: { name: string; fullPath: string }[];
+  directories: DirectoryEntryDto[];
+  shortcuts?: DirectoryEntryDto[];
+  currentVideoCount?: number;
+  sampleVideos?: string[];
 }
 
 export interface UpscalePreviewResponse {

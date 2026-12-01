@@ -1,36 +1,78 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Bookmark, Heart, Pin, Plus, Trash2 } from 'lucide-react';
-import { api } from '../api';
+import { api, isOfflineError } from '../api';
 import { MediaCard, SeriesCard } from '../components/MediaCard';
+import { ServerOfflineState } from '../components/ServerOfflineState';
+import { useEvents } from '../context/EventsContext';
 import type { CollectionDetailDto, CollectionSummaryDto, MediaItemSummaryDto, SeriesSummaryDto } from '../types';
 
 export const CollectionsPage: React.FC = () => {
+  const { reconnectCount, offline: eventsOffline } = useEvents();
   const [collections, setCollections] = useState<CollectionSummaryDto[]>([]);
   const [selectedId, setSelectedId] = useState<string>('favorites');
   const [detail, setDetail] = useState<CollectionDetailDto | null>(null);
   const [favItems, setFavItems] = useState<MediaItemSummaryDto[]>([]);
   const [favSeries, setFavSeries] = useState<SeriesSummaryDto[]>([]);
   const [newName, setNewName] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [offlineError, setOfflineError] = useState(false);
 
-  const loadCollections = () => {
-    api.getCollections().then(setCollections);
-  };
+  const loadCollections = useCallback(() => {
+    api
+      .getCollections()
+      .then((res) => {
+        setCollections(res);
+        setOfflineError(false);
+      })
+      .catch((err) => {
+        if (isOfflineError(err)) setOfflineError(true);
+      });
+  }, []);
 
-  useEffect(loadCollections, []);
-
-  useEffect(() => {
+  const loadSelected = useCallback(() => {
     if (selectedId === 'favorites') {
       setDetail(null);
-      Promise.all([api.getFavorites(), api.getItems(), api.getSeries()]).then(([favs, allItems, allSeries]) => {
-        const itemSet = new Set(favs.mediaItemIds);
-        const seriesSet = new Set(favs.seriesIds);
-        setFavItems(allItems.filter((i) => itemSet.has(i.id)));
-        setFavSeries(allSeries.filter((s) => seriesSet.has(s.id)));
-      });
+      Promise.all([api.getFavorites(), api.getItems(), api.getSeries()])
+        .then(([favs, allItems, allSeries]) => {
+          const itemSet = new Set(favs.mediaItemIds);
+          const seriesSet = new Set(favs.seriesIds);
+          setFavItems(allItems.filter((i) => itemSet.has(i.id)));
+          setFavSeries(allSeries.filter((s) => seriesSet.has(s.id)));
+          setLoaded(true);
+          setOfflineError(false);
+        })
+        .catch((err) => {
+          if (isOfflineError(err)) setOfflineError(true);
+        });
     } else {
-      api.getCollectionDetail(selectedId).then(setDetail);
+      api
+        .getCollectionDetail(selectedId)
+        .then((res) => {
+          setDetail(res);
+          setLoaded(true);
+          setOfflineError(false);
+        })
+        .catch((err) => {
+          if (isOfflineError(err)) setOfflineError(true);
+        });
     }
   }, [selectedId]);
+
+  useEffect(() => {
+    loadCollections();
+    loadSelected();
+  }, [loadCollections, loadSelected, reconnectCount]);
+
+  if (!loaded && (offlineError || eventsOffline)) {
+    return (
+      <ServerOfflineState
+        onRetry={() => {
+          loadCollections();
+          loadSelected();
+        }}
+      />
+    );
+  }
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

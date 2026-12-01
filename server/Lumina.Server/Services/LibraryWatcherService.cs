@@ -6,7 +6,7 @@ namespace Lumina.Server.Services;
 
 /// <summary>
 /// Watches all configured media library folders for newly added video files and triggers
-/// a debounced background scan automatically.
+/// a debounced background scan automatically. Event-driven on library CRUD & file changes.
 /// </summary>
 public sealed class LibraryWatcherService(
     IServiceScopeFactory scopeFactory,
@@ -20,6 +20,20 @@ public sealed class LibraryWatcherService(
 
     private readonly ConcurrentDictionary<Guid, FileSystemWatcher> _watchers = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _pendingScans = new();
+    private readonly SemaphoreSlim _signal = new(0, 1);
+    private volatile bool _syncNeeded = true;
+
+    public void NotifyLibrariesChanged()
+    {
+        _syncNeeded = true;
+        Wake();
+    }
+
+    private void Wake()
+    {
+        try { if (_signal.CurrentCount == 0) _signal.Release(); }
+        catch (SemaphoreFullException) { }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -27,7 +41,11 @@ public sealed class LibraryWatcherService(
         {
             try
             {
-                await SyncWatchersAsync(stoppingToken);
+                if (_syncNeeded)
+                {
+                    _syncNeeded = false;
+                    await SyncWatchersAsync(stoppingToken);
+                }
                 FlushDebouncedScans();
             }
             catch (Exception ex)
@@ -35,7 +53,11 @@ public sealed class LibraryWatcherService(
                 logger.LogDebug(ex, "Library watcher sync iteration failed");
             }
 
-            try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
+            try
+            {
+                var delay = _pendingScans.IsEmpty ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(1);
+                await _signal.WaitAsync(delay, stoppingToken);
+            }
             catch (OperationCanceledException) { break; }
         }
     }
@@ -68,7 +90,10 @@ public sealed class LibraryWatcherService(
                 void OnChanged(object sender, FileSystemEventArgs e)
                 {
                     if (VideoExts.Contains(Path.GetExtension(e.FullPath)))
+                    {
                         _pendingScans[lib.Id] = DateTime.UtcNow.AddSeconds(5);
+                        Wake();
+                    }
                 }
 
                 fsw.Created += OnChanged;

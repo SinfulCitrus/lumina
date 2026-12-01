@@ -124,6 +124,7 @@ public class DownloadsController : ControllerBase
     {
         if (RequireAdmin() is { } f) return f;
         var updated = await _policyService.UpdatePolicyAsync(req, ct);
+        _manager.NotifyWork();
         return Ok(updated);
     }
 
@@ -161,6 +162,8 @@ public class DownloadsController : ControllerBase
 
         _db.DownloadJobs.Add(job);
         await _db.SaveChangesAsync(ct);
+        _manager.NotifyWork();
+        _manager.NotifyWork();
         return Ok(ToDto(job, new()));
     }
 
@@ -226,6 +229,8 @@ public class DownloadsController : ControllerBase
 
         _db.DownloadJobs.Add(job);
         await _db.SaveChangesAsync(ct);
+        _manager.NotifyWork();
+        _manager.NotifyWork();
         return Ok(ToDto(job, new()));
     }
 
@@ -249,6 +254,8 @@ public class DownloadsController : ControllerBase
         var job = BuildJob(jobId, name, DownloadMethod.DirectHttp, uri.AbsoluteUri, policy, req.Overrides);
         _db.DownloadJobs.Add(job);
         await _db.SaveChangesAsync(ct);
+        _manager.NotifyWork();
+        _manager.NotifyWork();
         return Ok(ToDto(job, new()));
     }
 
@@ -285,6 +292,8 @@ public class DownloadsController : ControllerBase
 
         _db.DownloadJobs.Add(job);
         await _db.SaveChangesAsync(ct);
+        _manager.NotifyWork();
+        _manager.NotifyWork();
         return Ok(ToDto(job, new()));
     }
 
@@ -344,6 +353,7 @@ public class DownloadsController : ControllerBase
         job.StatusMessage = "Uploaded to staging";
         _db.DownloadJobs.Add(job);
         await _db.SaveChangesAsync(ct);
+        _manager.NotifyWork();
 
         var autoImport = job.AutoImportOverride ?? policy.AutoImportOnComplete;
         if (autoImport && (job.TargetLibraryId ?? policy.DefaultTargetLibraryId).HasValue)

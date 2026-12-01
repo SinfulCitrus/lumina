@@ -38,9 +38,17 @@ public class StorageNodeRegistry : BackgroundService
     private readonly ConcurrentDictionary<Guid, CachedStorageNodeState> _nodeStates = new();
     private readonly ConcurrentDictionary<Guid, long> _lastSeenSeq = new();
     private readonly ConcurrentDictionary<Guid, string> _nodeNames = new();
+    private readonly SemaphoreSlim _signal = new(0, 1);
 
+    private volatile int _enabledNodeCount;
     private StorageTelemetryDto? _cachedLocalTelemetry;
     private DateTime _localTelemetryAt = DateTime.MinValue;
+
+    public void NotifyNodesChanged()
+    {
+        try { if (_signal.CurrentCount == 0) _signal.Release(); }
+        catch (SemaphoreFullException) { }
+    }
 
     public StorageNodeRegistry(
         IServiceScopeFactory scopeFactory,
@@ -243,6 +251,10 @@ public class StorageNodeRegistry : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
         var nodes = await db.StorageNodes.Where(n => n.IsEnabled).ToListAsync(ct);
+        var prevCount = _enabledNodeCount;
+        _enabledNodeCount = nodes.Count;
+        if (nodes.Count > 0 && prevCount == 0)
+            NotifyNodesChanged();
 
         foreach (var n in nodes)
         {
@@ -451,7 +463,10 @@ public class StorageNodeRegistry : BackgroundService
                 _logger.LogDebug("Storage telemetry poll error: {Msg}", ex.Message);
             }
 
-            try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
+            try
+            {
+                await _signal.WaitAsync(_enabledNodeCount > 0 ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60), stoppingToken);
+            }
             catch (OperationCanceledException) { break; }
         }
     }

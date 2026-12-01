@@ -132,7 +132,17 @@ public class UpscaleWorkerService : BackgroundService
         _logger = logger;
     }
 
-    public void NotifyNewJob() => _signal.Release();
+    public void NotifyNewJob()
+    {
+        if (_signal.CurrentCount == 0) _signal.Release();
+    }
+
+    private async Task<bool> HasQueuedJobsAsync(CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
+        return await db.UpscaleJobs.AnyAsync(j => j.Status == UpscaleJobStatus.Queued, ct);
+    }
 
     public bool CancelRunningJob(Guid jobId)
     {
@@ -174,10 +184,20 @@ public class UpscaleWorkerService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (_isPaused || !await HasQueuedJobsAsync(stoppingToken))
+            {
+                try
+                {
+                    await _signal.WaitAsync(TimeSpan.FromSeconds(60), stoppingToken);
+                }
+                catch (OperationCanceledException) { break; }
+                continue;
+            }
+
             var hasRemoteGpu = await _computeRegistry.SelectNodeForWorkloadAsync(ComputeWorkloadType.Upscaling, ct: stoppingToken) is not null;
             var gpuUtil = (_pauseWhenGpuBusy && !hasRemoteGpu) ? await ProbeGpuUtilizationAsync() : null;
             var (localCanRun, _) = EvaluateCanRun(gpuUtil);
-            var canRun = !_isPaused && (hasRemoteGpu || localCanRun);
+            var canRun = hasRemoteGpu || localCanRun;
             var processed = canRun && await ProcessNextJobAsync(stoppingToken);
             if (!processed)
             {

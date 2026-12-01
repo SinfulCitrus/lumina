@@ -10,6 +10,9 @@ public class DownloadPolicyService
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly SettingsService _settings;
+    private DownloadPolicyDto? _cachedPolicy;
+    private string? _cachedHomeIpHash;
+    private bool _homeIpHashLoaded;
 
     public string DefaultStagingDir { get; }
     public string TorrentsMetaDir { get; }
@@ -32,9 +35,13 @@ public class DownloadPolicyService
 
     public async Task<DownloadPolicyDto> GetPolicyAsync(CancellationToken ct = default)
     {
+        if (_cachedPolicy is not null)
+            return _cachedPolicy;
+
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
         var map = await db.AppSettings
+            .AsNoTracking()
             .Where(s => s.Key.StartsWith("Dl"))
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
 
@@ -62,7 +69,7 @@ public class DownloadPolicyService
         var stagingDir = Str("DlStagingDir", DefaultStagingDir);
         try { Directory.CreateDirectory(stagingDir); } catch { /* validated on use */ }
 
-        return new DownloadPolicyDto(
+        _cachedPolicy = new DownloadPolicyDto(
             // Security & Privacy (Priority #1 — safe fail-closed defaults)
             RequireVpnForTorrents: Bool("DlRequireVpnForTorrents", true),
             VpnInterfaceName: Str("DlVpnInterfaceName", "auto"),
@@ -131,14 +138,20 @@ public class DownloadPolicyService
             YtDlpAvailable: ytDlpAvailable,
             YtDlpDefaultQuality: Str("DlYtDlpDefaultQuality", "best"),
             YtDlpPreferredContainer: Str("DlYtDlpPreferredContainer", "mp4"));
+        return _cachedPolicy;
     }
 
     public async Task<string?> GetHomeIpHashAsync(CancellationToken ct = default)
     {
+        if (_homeIpHashLoaded)
+            return _cachedHomeIpHash;
+
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
-        var row = await db.AppSettings.FindAsync(["DlHomeIpHash"], ct);
-        return string.IsNullOrWhiteSpace(row?.Value) ? null : row.Value;
+        var row = await db.AppSettings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == "DlHomeIpHash", ct);
+        _cachedHomeIpHash = string.IsNullOrWhiteSpace(row?.Value) ? null : row.Value;
+        _homeIpHashLoaded = true;
+        return _cachedHomeIpHash;
     }
 
     public async Task SetHomeIpHashAsync(string? plainIp, CancellationToken ct = default)
@@ -150,6 +163,9 @@ public class DownloadPolicyService
         if (row is null) db.AppSettings.Add(new AppSetting { Key = "DlHomeIpHash", Value = hashed });
         else row.Value = hashed;
         await db.SaveChangesAsync(ct);
+        _cachedHomeIpHash = string.IsNullOrWhiteSpace(hashed) ? null : hashed;
+        _homeIpHashLoaded = true;
+        _cachedPolicy = null;
     }
 
     public async Task<string> GetQBittorrentPasswordAsync(CancellationToken ct = default)
@@ -239,6 +255,7 @@ public class DownloadPolicyService
         if (!string.IsNullOrWhiteSpace(req.YtDlpPreferredContainer)) await Set("DlYtDlpPreferredContainer", req.YtDlpPreferredContainer.Trim());
 
         await db.SaveChangesAsync(ct);
+        _cachedPolicy = null;
         return await GetPolicyAsync(ct);
     }
 

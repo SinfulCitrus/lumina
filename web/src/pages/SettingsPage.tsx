@@ -4,7 +4,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   BarChart3,
   CheckCircle2,
-  Folder,
+  Cpu,
+  FolderOpen,
   FolderPlus,
   RefreshCw,
   Save,
@@ -15,15 +16,18 @@ import {
   UserPlus,
   XCircle
 } from 'lucide-react';
-import { api, formatBytes } from '../api';
+import { api, formatBytes, isOfflineError } from '../api';
 import { getPlaybackPrefs, savePlaybackPrefs, type PlaybackPreferences, type SubtitleSizePref } from '../playbackPrefs';
 import { DownloadSettingsSection } from '../components/DownloadSettingsSection';
 import { ComputeNodesSection } from '../components/ComputeNodesSection';
 import { StorageNodesSection } from '../components/StorageNodesSection';
+import { FolderPickerModal } from '../components/FolderPickerModal';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
+import { useEvents } from '../context/EventsContext';
+import { useLightweightMode } from '../lightweightMode';
 import type {
-  BrowseFsResponse,
   LibraryDto,
   LibraryType,
   SettingsDto,
@@ -36,6 +40,7 @@ import type {
 
 export const SettingsPage: React.FC = () => {
   const { user } = useAuth();
+  const { reconnectCount, offline: eventsOffline } = useEvents();
   const location = useLocation();
   const [sysInfo, setSysInfo] = useState<SystemInfoDto | null>(null);
   const [settings, setSettings] = useState<SettingsDto | null>(null);
@@ -43,6 +48,7 @@ export const SettingsPage: React.FC = () => {
   const [presets, setPresets] = useState<UpscalePresetDto[]>([]);
   const [users, setUsers] = useState<UserDto[]>([]);
   const [stats, setStats] = useState<WatchStatsDto | null>(null);
+  const [offlineError, setOfflineError] = useState(false);
 
   // New library form
   const [libName, setLibName] = useState('');
@@ -54,7 +60,7 @@ export const SettingsPage: React.FC = () => {
   const [libPreset, setLibPreset] = useState('nvenc-fast-1080p');
 
   // Folder browser modal
-  const [browseData, setBrowseData] = useState<BrowseFsResponse | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'library' | 'output' | null>(null);
 
   // New user form
   const [newUsername, setNewUsername] = useState('');
@@ -64,6 +70,7 @@ export const SettingsPage: React.FC = () => {
   const [msg, setMsg] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>('lan');
   const [playbackPrefs, setPlaybackPrefs] = useState<PlaybackPreferences>(() => getPlaybackPrefs());
+  const [lightweightUi, setLightweightUi] = useLightweightMode();
 
   const updatePlayback = (patch: Partial<PlaybackPreferences>) => {
     setPlaybackPrefs(savePlaybackPrefs(patch));
@@ -109,18 +116,24 @@ export const SettingsPage: React.FC = () => {
   };
 
   const loadAll = () => {
-    api.getSystemInfo().then(setSysInfo);
-    api.getLibraries().then(setLibraries);
-    api.getPresets().then(setPresets);
-    api.getWatchStats().then(setStats);
+    const onErr = (err: unknown) => {
+      if (isOfflineError(err)) setOfflineError(true);
+    };
+    Promise.all([
+      api.getSystemInfo().then(setSysInfo),
+      api.getLibraries().then(setLibraries),
+      api.getPresets().then(setPresets),
+      api.getWatchStats().then(setStats)
+    ])
+      .then(() => setOfflineError(false))
+      .catch(onErr);
     if (user?.isAdmin) {
-      api.getSettings().then(setSettings);
-      api.listUsers().then(setUsers);
-      api.getStorageNodes().then((ov) => setStorageNodes(ov.remoteNodes)).catch(() => {});
+      api.getSettings().then(setSettings).catch(onErr);
+      api.listUsers().then(setUsers).catch(onErr);
     }
   };
 
-  useEffect(loadAll, [user?.isAdmin]);
+  useEffect(loadAll, [user?.isAdmin, reconnectCount]);
 
   useEffect(() => {
     if (!location.hash) return;
@@ -181,6 +194,10 @@ export const SettingsPage: React.FC = () => {
 
   const primaryLanUrl = sysInfo?.lanUrls[0] || window.location.origin;
 
+  if (!sysInfo && (offlineError || eventsOffline)) {
+    return <ServerOfflineState onRetry={loadAll} />;
+  }
+
   return (
     <div className="p-6 md:p-8 max-w-6xl">
       <h1 className="text-2xl font-bold text-white mb-6">Settings & Local Network</h1>
@@ -220,9 +237,9 @@ export const SettingsPage: React.FC = () => {
           {sysInfo && (
             <section id="settings-lan" className="scroll-mt-6 rounded-2xl bg-surface border border-white/10 p-6 flex flex-col md:flex-row gap-6 items-start md:items-center justify-between">
           <div className="space-y-2">
-            <div className="flex items-center gap-2 text-indigo-300 font-semibold">
-              <Tv className="h-5 w-5" /> Connect Devices on Your Local Network
-            </div>
+            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+              <Tv className="h-5 w-5 text-indigo-400" /> Connect Devices on Your Local Network
+            </h2>
             <p className="text-xs text-slate-400 max-w-lg">
               Open any URL below on your phone, tablet, or laptop browser on the same Wi-Fi, or launch the{' '}
               <span className="text-white font-medium">Lumina Android TV</span> app (auto-discovers this PC via UDP port{' '}
@@ -292,6 +309,21 @@ export const SettingsPage: React.FC = () => {
             type="checkbox"
             checked={playbackPrefs.autoSubtitles}
             onChange={(e) => updatePlayback({ autoSubtitles: e.target.checked })}
+            className="h-4 w-4 accent-indigo-500 cursor-pointer"
+          />
+        </label>
+
+        <label className="flex items-center justify-between gap-4 rounded-xl bg-obsidian/60 border border-white/5 px-4 py-3 cursor-pointer">
+          <div>
+            <div className="text-sm font-medium text-white">Lightweight UI Mode (this device)</div>
+            <div className="text-xs text-slate-400">
+              Disables glass blur, hover animations, seek storyboards, and WebGL sharpen to save CPU/GPU & battery.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={lightweightUi}
+            onChange={(e) => setLightweightUi(e.target.checked)}
             className="h-4 w-4 accent-indigo-500 cursor-pointer"
           />
         </label>
@@ -459,21 +491,6 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           <form onSubmit={handleAddLibrary} className="grid sm:grid-cols-2 gap-3 pt-2 border-t border-white/10">
-            <input
-              required
-              value={libName}
-              onChange={(e) => setLibName(e.target.value)}
-              placeholder="Library name (e.g., Movies or Anime)"
-              className="rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white"
-            />
-            <select
-              value={libType}
-              onChange={(e) => setLibType(e.target.value as LibraryType)}
-              className="rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white"
-            >
-              <option value="Movies">Movies</option>
-              <option value="TvShows">TV Shows</option>
-            </select>
             <div className="sm:col-span-2 grid sm:grid-cols-3 gap-2">
               <select
                 value={libStorageNodeId}
@@ -500,13 +517,30 @@ export const SettingsPage: React.FC = () => {
                 />
                 <button
                   type="button"
-                  onClick={() => api.browseFs(undefined, libStorageNodeId || undefined).then(setBrowseData)}
-                  className="rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-semibold text-white"
+                  onClick={() => setPickerTarget('library')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 px-4 py-2 text-xs font-semibold text-indigo-100 shrink-0"
                 >
-                  {libStorageNodeId ? 'Browse Node' : 'Browse PC'}
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  {libStorageNodeId ? 'Browse Node' : 'Browse Folder'}
                 </button>
               </div>
             </div>
+
+            <input
+              required
+              value={libName}
+              onChange={(e) => setLibName(e.target.value)}
+              placeholder="Library name (auto-filled when browsing)"
+              className="rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white"
+            />
+            <select
+              value={libType}
+              onChange={(e) => setLibType(e.target.value as LibraryType)}
+              className="rounded-xl bg-obsidian border border-white/10 px-3.5 py-2 text-sm text-white"
+            >
+              <option value="Movies">Movies</option>
+              <option value="TvShows">TV Shows</option>
+            </select>
 
             <label className="flex items-center gap-2 text-xs text-slate-300">
               <input
@@ -544,7 +578,9 @@ export const SettingsPage: React.FC = () => {
       {/* Server, Upscaling & TMDB Settings */}
       {user?.isAdmin && settings && (
         <form id="settings-server" onSubmit={handleSaveSettings} className="scroll-mt-6 rounded-2xl bg-surface border border-white/10 p-6 space-y-4">
-          <h2 className="text-lg font-semibold text-white">Server, GPU & Metadata Settings</h2>
+          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+            <Cpu className="h-5 w-5 text-indigo-400" /> Server, GPU & Metadata Settings
+          </h2>
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
@@ -568,11 +604,20 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs text-slate-400 mb-1">Managed Upscaled Output Folder</label>
-              <input
-                value={settings.managedOutputDir}
-                onChange={(e) => setSettings({ ...settings, managedOutputDir: e.target.value })}
-                className="w-full rounded-xl bg-obsidian border border-white/10 px-3 py-2 text-sm text-white font-mono"
-              />
+              <div className="flex gap-2">
+                <input
+                  value={settings.managedOutputDir}
+                  onChange={(e) => setSettings({ ...settings, managedOutputDir: e.target.value })}
+                  className="flex-1 rounded-xl bg-obsidian border border-white/10 px-3 py-2 text-sm text-white font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('output')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" /> Browse
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">TMDB API Key (optional, for posters & synopsis)</label>
@@ -597,8 +642,8 @@ export const SettingsPage: React.FC = () => {
 
             <div id="settings-slm" className="scroll-mt-6 sm:col-span-2 pt-3 border-t border-white/10 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-fuchsia-300 flex items-center gap-1.5">
-                  <Sparkles className="h-4 w-4" /> AI Smart Classifier (Local SLM)
+                <span className="text-sm font-semibold text-white flex items-center gap-1.5">
+                  <Sparkles className="h-4 w-4 text-indigo-400" /> AI Smart Classifier (Local SLM)
                 </span>
                 <label className="flex items-center gap-2 text-xs text-slate-200">
                   <input
@@ -656,6 +701,7 @@ export const SettingsPage: React.FC = () => {
       {user?.isAdmin && (
         <StorageNodesSection
           onMessage={(m) => setMsg(m)}
+          onOverviewLoaded={(ov) => setStorageNodes(ov.remoteNodes)}
           onNodesChanged={() => api.getStorageNodes().then((ov) => setStorageNodes(ov.remoteNodes)).catch(() => {})}
         />
       )}
@@ -718,49 +764,45 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Folder Browser Modal */}
-      {browseData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-surface border border-white/10 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-white">Select Folder on PC</h3>
-              <button onClick={() => setBrowseData(null)} className="text-xs text-slate-400 hover:text-white">
-                Close
-              </button>
-            </div>
-            <div className="text-xs font-mono text-indigo-300 truncate">{browseData.currentPath || 'Drives'}</div>
-            <div className="max-h-72 overflow-y-auto space-y-1">
-              {browseData.currentPath && (
-                <button
-                  onClick={() => api.browseFs(browseData.parentPath, libStorageNodeId || undefined).then(setBrowseData)}
-                  className="w-full text-left rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-white/10"
-                >
-                  .. (Up one level)
-                </button>
-              )}
-              {browseData.directories.map((d) => (
-                <button
-                  key={d.fullPath}
-                  onClick={() => api.browseFs(d.fullPath, libStorageNodeId || undefined).then(setBrowseData)}
-                  className="w-full flex items-center gap-2 text-left rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10"
-                >
-                  <Folder className="h-4 w-4 text-amber-400 shrink-0" />
-                  <span className="truncate">{d.name}</span>
-                </button>
-              ))}
-            </div>
-            {browseData.currentPath && (
-              <button
-                onClick={() => {
-                  setLibPath(browseData.currentPath!);
-                  setBrowseData(null);
-                }}
-                className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 py-2 text-sm font-semibold text-white"
-              >
-                Use This Folder
-              </button>
-            )}
-          </div>
-        </div>
+      {pickerTarget === 'library' && (() => {
+        const selectedNode = storageNodes.find((s) => s.id === libStorageNodeId);
+        return (
+          <FolderPickerModal
+            initialPath={libPath || undefined}
+            storageNodeId={libStorageNodeId || undefined}
+            storageNodeName={selectedNode?.name}
+            storageNodeUrl={selectedNode?.baseUrl}
+            showMediaPreview
+            onClose={() => setPickerTarget(null)}
+            onSelect={(chosenPath) => {
+              setLibPath(chosenPath);
+              const cleaned = chosenPath.replace(/[/\\]+$/, '');
+              const base = cleaned.split(/[/\\]/).filter(Boolean).pop() || '';
+              if (base && !libName.trim()) {
+                setLibName(base.charAt(0).toUpperCase() + base.slice(1));
+              }
+              if (/\b(tv|shows?|series|anime|seasons?|cartoons?)\b/i.test(base)) {
+                setLibType('TvShows');
+              } else if (/\b(movies?|films?|cinema)\b/i.test(base)) {
+                setLibType('Movies');
+              }
+              setPickerTarget(null);
+            }}
+          />
+        );
+      })()}
+
+      {pickerTarget === 'output' && settings && (
+        <FolderPickerModal
+          title="Select Managed Upscaled Output Folder"
+          initialPath={settings.managedOutputDir || undefined}
+          showMediaPreview={false}
+          onClose={() => setPickerTarget(null)}
+          onSelect={(chosenPath) => {
+            setSettings({ ...settings, managedOutputDir: chosenPath });
+            setPickerTarget(null);
+          }}
+        />
       )}
     </div>
   );

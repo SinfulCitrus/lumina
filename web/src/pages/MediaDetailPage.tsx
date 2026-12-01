@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, BookmarkPlus, Heart, Image, Play, Sparkles, Trash2 } from 'lucide-react';
-import { api, formatBytes, formatDuration } from '../api';
+import { api, formatBytes, formatDuration, isOfflineError } from '../api';
 import { PosterPickerModal } from '../components/PosterPickerModal';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { UpscaleModal } from '../components/UpscaleModal';
 import { useAuth } from '../context/AuthContext';
 import { useEvents } from '../context/EventsContext';
@@ -12,9 +13,10 @@ export const MediaDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { lastUpscaleComplete } = useEvents();
+  const { reconnectCount, offline: eventsOffline, lastUpscaleComplete } = useEvents();
 
   const [item, setItem] = useState<MediaItemDetailDto | null>(null);
+  const [offlineError, setOfflineError] = useState(false);
   const [selectedVersionId, setSelectedVersionId] = useState<string>('');
   const [showUpscale, setShowUpscale] = useState(false);
   const [showPosterPicker, setShowPosterPicker] = useState(false);
@@ -26,21 +28,28 @@ export const MediaDetailPage: React.FC = () => {
 
   const load = () => {
     if (!id) return;
-    api.getItemDetail(id).then((data) => {
-      setItem(data);
-      const preferred =
-        data.progress?.preferredVersionId ||
-        data.versions.find((v) => !v.isOriginal)?.id ||
-        data.versions[0]?.id ||
-        '';
-      setSelectedVersionId(preferred);
-    });
-    api.getFavorites().then((f) => setIsFav(f.mediaItemIds.includes(id)));
-    api.getCollections().then(setCollections);
+    api
+      .getItemDetail(id)
+      .then((data) => {
+        setItem(data);
+        setOfflineError(false);
+        const preferred =
+          data.progress?.preferredVersionId ||
+          data.versions.find((v) => !v.isOriginal)?.id ||
+          data.versions[0]?.id ||
+          '';
+        setSelectedVersionId(preferred);
+      })
+      .catch((err) => {
+        if (isOfflineError(err)) setOfflineError(true);
+      });
+    api.getFavorites().then((f) => setIsFav(f.mediaItemIds.includes(id))).catch(() => {});
+    api.getCollections().then(setCollections).catch(() => {});
   };
 
-  useEffect(load, [id, lastUpscaleComplete]);
+  useEffect(load, [id, lastUpscaleComplete, reconnectCount]);
 
+  if (!item && (offlineError || eventsOffline)) return <ServerOfflineState onRetry={load} />;
   if (!item) return <div className="p-8 text-slate-400">Loading...</div>;
 
   const selectedVersion = item.versions.find((v) => v.id === selectedVersionId) || item.versions[0];

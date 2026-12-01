@@ -86,6 +86,28 @@ public class StorageClusterTests : IDisposable
 
         var expired = StorageTokenSigner.CreateToken(key, fileA, "read", TimeSpan.FromSeconds(-5));
         Assert.False(StorageTokenSigner.ValidateToken(key, expired, fileA, "read"));
+
+        // BrowseDirectory shortcuts + video preview + CreateSubdirectory guards
+        var subMedia = Path.Combine(mediaRoot, "Anime");
+        Directory.CreateDirectory(subMedia);
+        File.WriteAllBytes(Path.Combine(subMedia, "Ep01.mp4"), [0]);
+
+        var rootBrowse = StorageMediaInspector.BrowseDirectory(null, roots);
+        Assert.NotNull(rootBrowse.Shortcuts);
+        Assert.Equal(2, rootBrowse.Shortcuts!.Count);
+
+        var mediaBrowse = StorageMediaInspector.BrowseDirectory(mediaRoot, roots);
+        var animeDir = Assert.Single(mediaBrowse.Directories, d => d.Name == "Anime");
+        Assert.Equal(1, animeDir.VideoCount);
+
+        var subBrowse = StorageMediaInspector.BrowseDirectory(subMedia, roots);
+        Assert.Equal(1, subBrowse.CurrentVideoCount);
+        Assert.Contains("Ep01.mp4", subBrowse.SampleVideos!);
+
+        var created = StorageMediaInspector.CreateSubdirectory(mediaRoot, "CreatedSub", roots, managedOut);
+        Assert.True(Directory.Exists(created.FullPath));
+        Assert.Throws<ArgumentException>(() => StorageMediaInspector.CreateSubdirectory(mediaRoot, "../escape", roots, managedOut));
+        Assert.Throws<UnauthorizedAccessException>(() => StorageMediaInspector.CreateSubdirectory(roRoot, "forbidden", roots, managedOut));
     }
 
     [Fact]

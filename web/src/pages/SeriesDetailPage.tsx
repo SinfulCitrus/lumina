@@ -16,17 +16,21 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { api, formatDuration } from '../api';
+import { api, formatDuration, isOfflineError } from '../api';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { UpscaleModal } from '../components/UpscaleModal';
 import { useAuth } from '../context/AuthContext';
+import { useEvents } from '../context/EventsContext';
 import type { MediaItemSummaryDto, SeriesDetailDto, SeriesSummaryDto } from '../types';
 
 export const SeriesDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { reconnectCount, offline: eventsOffline } = useEvents();
 
   const [series, setSeries] = useState<SeriesDetailDto | null>(null);
+  const [offlineError, setOfflineError] = useState(false);
   const [allSeries, setAllSeries] = useState<SeriesSummaryDto[]>([]);
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [viewMode, setViewMode] = useState<'tiles' | 'list'>(() =>
@@ -96,22 +100,28 @@ export const SeriesDetailPage: React.FC = () => {
 
   const load = () => {
     if (!id) return;
-    api.getSeriesDetail(id).then((data) => {
-      setSeries(data);
-      setNewTitle(data.title);
-      if (data.seasons.length > 0 && !data.seasons.some((s) => s.seasonNumber === activeSeason)) {
-        setActiveSeason(data.seasons[0].seasonNumber);
-      }
-    });
-    api.getSeries().then((list) => setAllSeries(list));
-    api.getFavorites().then((f) => setIsFav(f.seriesIds.includes(id)));
+    api
+      .getSeriesDetail(id)
+      .then((data) => {
+        setSeries(data);
+        setOfflineError(false);
+        setNewTitle(data.title);
+        if (data.seasons.length > 0 && !data.seasons.some((s) => s.seasonNumber === activeSeason)) {
+          setActiveSeason(data.seasons[0].seasonNumber);
+        }
+      })
+      .catch((err) => {
+        if (isOfflineError(err)) setOfflineError(true);
+      });
+    api.getSeries().then((list) => setAllSeries(list)).catch(() => {});
+    api.getFavorites().then((f) => setIsFav(f.seriesIds.includes(id))).catch(() => {});
   };
 
   const toggleSelectId = (epId: string) => {
     setSelectedIds((prev) => (prev.includes(epId) ? prev.filter((x) => x !== epId) : [...prev, epId]));
   };
 
-  useEffect(load, [id]);
+  useEffect(load, [id, reconnectCount]);
 
   useEffect(() => {
     if (!menuOpen && !openEpMenuId) return;
@@ -123,6 +133,7 @@ export const SeriesDetailPage: React.FC = () => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [menuOpen, openEpMenuId]);
 
+  if (!series && (offlineError || eventsOffline)) return <ServerOfflineState onRetry={load} />;
   if (!series) return <div className="p-8 text-slate-400">Loading series...</div>;
 
   const otherSeries = allSeries.filter((s) => s.id !== id);

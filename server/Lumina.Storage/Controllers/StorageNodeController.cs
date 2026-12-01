@@ -37,6 +37,30 @@ public class StorageNodeController(
         }
     }
 
+    public record CreateNodeDirectoryRequest(string ParentPath, string Name);
+
+    [HttpPost("mkdir")]
+    public ActionResult<StorageBrowseEntryDto> CreateDirectory([FromBody] CreateNodeDirectoryRequest req)
+    {
+        try
+        {
+            return Ok(StorageMediaInspector.CreateSubdirectory(
+                req.ParentPath, req.Name, config.GetShareRootDtos(), config.GetManagedOutputDir()));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = ex.Message });
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
     [HttpGet("files")]
     public ActionResult<List<StorageFileEntryDto>> ListFiles([FromQuery] string path)
     {

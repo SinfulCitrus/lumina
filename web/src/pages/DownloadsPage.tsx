@@ -21,8 +21,9 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { api, formatBytes } from '../api';
+import { api, formatBytes, isOfflineError } from '../api';
 import { AddDownloadModal } from '../components/AddDownloadModal';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { useEvents } from '../context/EventsContext';
 import type {
   DownloadFileEntryDto,
@@ -51,11 +52,12 @@ function formatEta(sec?: number): string {
 }
 
 export const DownloadsPage: React.FC = () => {
-  const { downloadProgress, lastDownloadUpdate, vpnStatusEvent } = useEvents();
+  const { reconnectCount, offline: eventsOffline, downloadProgress, lastDownloadUpdate, vpnStatusEvent } = useEvents();
   const [overview, setOverview] = useState<DownloadsOverviewDto | null>(null);
   const [policy, setPolicy] = useState<DownloadPolicyDto | null>(null);
   const [libraries, setLibraries] = useState<LibraryDto[]>([]);
   const [presets, setPresets] = useState<UpscalePresetDto[]>([]);
+  const [offlineError, setOfflineError] = useState(false);
   const [filter, setFilter] = useState<FilterTab>('all');
   const [showAdd, setShowAdd] = useState(false);
   const [showChecklist, setShowChecklist] = useState(false);
@@ -66,32 +68,62 @@ export const DownloadsPage: React.FC = () => {
   const [jobFiles, setJobFiles] = useState<DownloadFileEntryDto[]>([]);
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
 
-  const loadAll = async () => {
+  const loadStatic = async () => {
     try {
-      const [ov, pol, libs, pres] = await Promise.all([
-        api.getDownloads(),
+      const [pol, libs, pres] = await Promise.all([
         api.getDownloadPolicy(),
         api.getLibraries(),
         api.getPresets()
       ]);
-      setOverview(ov);
       setPolicy(pol);
       setLibraries(libs);
       setPresets(pres);
-    } catch {
-      // ignore transient errors
+      setOfflineError(false);
+    } catch (err) {
+      if (isOfflineError(err)) setOfflineError(true);
     }
   };
 
-  useEffect(() => {
-    loadAll();
-  }, [lastDownloadUpdate]);
+  const loadOverview = async () => {
+    try {
+      const ov = await api.getDownloads();
+      setOverview(ov);
+      setOfflineError(false);
+    } catch (err) {
+      if (isOfflineError(err)) setOfflineError(true);
+    }
+  };
 
-  // Periodic light refresh for disk space / VPN status
+  const loadAll = async () => {
+    await Promise.all([loadOverview(), loadStatic()]);
+  };
+
   useEffect(() => {
-    const t = window.setInterval(loadAll, 8000);
-    return () => window.clearInterval(t);
+    loadStatic();
+  }, [reconnectCount]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [lastDownloadUpdate, reconnectCount]);
+
+  // Slow visibility-gated background refresh (25s, skipped when tab is hidden)
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (!document.hidden) loadOverview();
+    }, 25000);
+    const onVis = () => {
+      if (!document.hidden) loadOverview();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
+
+  if ((!overview || !policy) && (offlineError || eventsOffline)) {
+    return <ServerOfflineState onRetry={loadAll} />;
+  }
 
   if (!overview || !policy) {
     return <div className="p-8 text-slate-400">Loading Downloads Hub...</div>;

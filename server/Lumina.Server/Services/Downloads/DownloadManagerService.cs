@@ -22,10 +22,17 @@ public class DownloadManagerService : BackgroundService
     private readonly ILogger<DownloadManagerService> _logger;
 
     private readonly ConcurrentDictionary<Guid, bool> _postProcessingLock = new();
+    private readonly SemaphoreSlim _signal = new(0, 1);
     private DateTime _lastDbPersist = DateTime.MinValue;
     private bool? _lastVpnProtected;
     private int _lastAppliedDlCap = -1;
     private int _lastAppliedUlCap = -1;
+
+    public void NotifyWork()
+    {
+        try { if (_signal.CurrentCount == 0) _signal.Release(); }
+        catch (SemaphoreFullException) { }
+    }
 
     public DownloadManagerService(
         IServiceScopeFactory scopeFactory,
@@ -54,9 +61,10 @@ public class DownloadManagerService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var hasActiveJobs = false;
             try
             {
-                await TickAsync(stoppingToken);
+                hasActiveJobs = await TickAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -67,7 +75,10 @@ public class DownloadManagerService : BackgroundService
                 _logger.LogError(ex, "DownloadManager tick error");
             }
 
-            try { await Task.Delay(1000, stoppingToken); }
+            try
+            {
+                await _signal.WaitAsync(hasActiveJobs ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(60), stoppingToken);
+            }
             catch (OperationCanceledException) { break; }
         }
     }
@@ -96,8 +107,17 @@ public class DownloadManagerService : BackgroundService
         }
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    private async Task<bool> TickAsync(CancellationToken ct)
     {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
+        var jobs = await db.DownloadJobs
+            .Where(j => j.Status != DownloadStatus.Completed && j.Status != DownloadStatus.Cancelled && j.Status != DownloadStatus.Failed)
+            .OrderBy(j => j.CreatedAt)
+            .ToListAsync(ct);
+
+        if (jobs.Count == 0) return false;
+
         var policy = await _policyService.GetPolicyAsync(ct);
         var homeHash = await _policyService.GetHomeIpHashAsync(ct);
         var vpnStatus = await _vpnGuard.GetStatusAsync(policy, homeHash, ct: ct);
@@ -123,15 +143,6 @@ public class DownloadManagerService : BackgroundService
                 try { await p.ApplySpeedLimitsAsync(dlCapKbps, ulCapKbps, ct); } catch { }
             }
         }
-
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
-        var jobs = await db.DownloadJobs
-            .Where(j => j.Status != DownloadStatus.Completed && j.Status != DownloadStatus.Cancelled && j.Status != DownloadStatus.Failed)
-            .OrderBy(j => j.CreatedAt)
-            .ToListAsync(ct);
-
-        if (jobs.Count == 0) return;
 
         // 1. FAIL-CLOSED VPN KILL-SWITCH (Priority #1)
         if (!vpnAllowed)
@@ -335,6 +346,7 @@ public class DownloadManagerService : BackgroundService
 
         if (changedJobs.Count > 0)
             await BroadcastUpdatesAsync(changedJobs, ct);
+        return true;
     }
 
     private async Task RunPostProcessInBackgroundAsync(Guid jobId, bool keepSeeding)
@@ -439,6 +451,7 @@ public class DownloadManagerService : BackgroundService
 
         await db.SaveChangesAsync(ct);
         await _hub.Clients.All.SendAsync("DownloadUpdated", new { id = jobId, status = job.Status.ToString() }, ct);
+        NotifyWork();
         return res;
     }
 
@@ -455,6 +468,7 @@ public class DownloadManagerService : BackgroundService
         job.StatusMessage = "Paused";
         await db.SaveChangesAsync(ct);
         await _hub.Clients.All.SendAsync("DownloadUpdated", new { id = jobId, status = "Paused" }, ct);
+        NotifyWork();
     }
 
     public async Task ResumeJobAsync(Guid jobId, CancellationToken ct)
@@ -476,6 +490,7 @@ public class DownloadManagerService : BackgroundService
         job.StatusMessage = "Queued";
         await db.SaveChangesAsync(ct);
         await _hub.Clients.All.SendAsync("DownloadUpdated", new { id = jobId, status = "Queued" }, ct);
+        NotifyWork();
     }
 
     public async Task DeleteJobAsync(Guid jobId, bool deleteFiles, CancellationToken ct)
@@ -519,6 +534,7 @@ public class DownloadManagerService : BackgroundService
         await db.SaveChangesAsync(ct);
         if (_providers.TryGetValue(job.Method, out var prov))
             await prov.SetSelectedFilesAsync(job, selectedIndices, policy.BlockDangerousExtensions, ct);
+        NotifyWork();
     }
 
     private async Task BroadcastUpdatesAsync(List<DownloadJob> jobs, CancellationToken ct)

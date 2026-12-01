@@ -14,6 +14,7 @@ import type {
   DownloadPolicyDto,
   DownloadsOverviewDto,
   DownloadTransferMode,
+  DirectoryEntryDto,
   FavoritesResponse,
   HomeFeedDto,
   LibraryDto,
@@ -42,6 +43,26 @@ import type {
 
 const TOKEN_KEY = 'lumina_token';
 
+export class ApiError extends Error {
+  status?: number;
+  isNetworkError: boolean;
+
+  constructor(message: string, status?: number, isNetworkError = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+export function isOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (err instanceof ApiError) {
+    return err.isNetworkError || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  return err instanceof TypeError;
+}
+
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -59,13 +80,30 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const resp = await fetch(path, { ...init, headers });
+  let resp: Response;
+  try {
+    resp = await fetch(path, { ...init, headers });
+  } catch {
+    throw new ApiError('Cannot reach Lumina Server', undefined, true);
+  }
+
   if (resp.status === 204) return undefined as T;
 
   const text = await resp.text();
-  const data = text ? JSON.parse(text) : undefined;
+  let data: { error?: string } | undefined;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // ignore non-JSON error body
+    }
+  }
   if (!resp.ok) {
-    throw new Error(data?.error || `Request failed (${resp.status})`);
+    throw new ApiError(
+      data?.error || `Request failed (${resp.status})`,
+      resp.status,
+      resp.status === 502 || resp.status === 503 || resp.status === 504
+    );
   }
   return data as T;
 }
@@ -116,6 +154,11 @@ export const api = {
     const qs = q.toString();
     return request<BrowseFsResponse>(`/api/v1/libraries/browse-fs${qs ? `?${qs}` : ''}`);
   },
+  createDirectory: (parentPath: string, name: string, storageNodeId?: string) =>
+    request<DirectoryEntryDto>('/api/v1/libraries/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ parentPath, name, storageNodeId })
+    }),
 
   // Media
   getHome: () => request<HomeFeedDto>('/api/v1/media/home'),
@@ -137,6 +180,8 @@ export const api = {
     return request<SeriesSummaryDto[]>(`/api/v1/media/series${qs ? `?${qs}` : ''}`);
   },
   getSeriesDetail: (id: string) => request<SeriesDetailDto>(`/api/v1/media/series/${id}`),
+  createSeries: (body: { title: string; libraryId?: string; overview?: string }) =>
+    request<SeriesSummaryDto>('/api/v1/media/series', { method: 'POST', body: JSON.stringify(body) }),
   updateSeries: (id: string, body: { title: string; overview?: string }) =>
     request<SeriesSummaryDto>(`/api/v1/media/series/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   mergeSeries: (id: string, targetSeriesId: string) =>

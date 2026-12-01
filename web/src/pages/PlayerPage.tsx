@@ -7,7 +7,9 @@ import {
   Columns2,
   FastForward,
   ListVideo,
+  Minimize2,
   Moon,
+  PictureInPicture2,
   Repeat,
   Sliders,
   SkipForward,
@@ -18,11 +20,15 @@ import {
   Volume2,
   X
 } from 'lucide-react';
-import { api, getToken } from '../api';
+import { api, getToken, isOfflineError } from '../api';
 import { getPlaybackPrefs, pickDefaultSubtitleIndex, savePlaybackPrefs } from '../playbackPrefs';
 import { LiveEnhanceCanvas } from '../components/LiveEnhanceCanvas';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { SplitComparePlayer } from '../components/SplitComparePlayer';
 import { useAuth } from '../context/AuthContext';
+import { useEvents } from '../context/EventsContext';
+import { useMiniPlayer } from '../context/MiniPlayerContext';
+import { useLightweightMode } from '../lightweightMode';
 import type { ChapterDto, MediaItemDetailDto, MediaVersionDto } from '../types';
 
 const INTRO_REGEX = /\b(op|opening|intro|recap)\b/i;
@@ -32,10 +38,18 @@ export const PlayerPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { offline: eventsOffline } = useEvents();
+  const { openMiniPlayer, closeMiniPlayer, consumeResumeState, getReturnPath } = useMiniPlayer();
+  const [lightweightUi] = useLightweightMode();
+  const [offlineError, setOfflineError] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const resumeTimeRef = useRef<number>(0);
+  const restoredPlaybackRef = useRef<{ volume: number; muted: boolean; wasPlaying: boolean } | null>(null);
+  const [inPip, setInPip] = useState(false);
+  const pipSupported =
+    typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && document.pictureInPictureEnabled;
 
   const [item, setItem] = useState<MediaItemDetailDto | null>(null);
   const [versionId, setVersionId] = useState<string>('');
@@ -104,26 +118,56 @@ export const PlayerPage: React.FC = () => {
     setUpNextCountdown(null);
     setUpNextCancelled(false);
     setSplitCompare(false);
-    api.getItemDetail(id).then((data) => {
-      setItem(data);
-      const fromUrl = searchParams.get('version');
-      const initial =
-        (fromUrl && data.versions.some((v) => v.id === fromUrl) ? fromUrl : null) ||
-        data.progress?.preferredVersionId ||
-        data.versions.find((v) => !v.isOriginal)?.id ||
-        data.versions[0]?.id ||
-        '';
-      setVersionId(initial);
-      const initialVer = data.versions.find((v) => v.id === initial) || data.versions[0];
-      setActiveSubIndex(
-        initialVer ? pickDefaultSubtitleIndex(initialVer.subtitles, getPlaybackPrefs()) : null
-      );
-      setSubOffsetSec(0);
-      if (data.progress && !data.progress.isCompleted && data.progress.positionSeconds > 5) {
-        resumeTimeRef.current = data.progress.positionSeconds;
-      }
-    });
-  }, [id, searchParams]);
+
+    const restored = consumeResumeState(id);
+    if (restored) {
+      setItem(restored.item);
+      setVersionId(restored.versionId);
+      setStreamMode(restored.streamMode);
+      setAudioTrack(restored.audioTrack);
+      setActiveSubIndex(restored.activeSubIndex);
+      setSubOffsetSec(restored.subOffsetSec);
+      setPlaybackSpeed(restored.playbackSpeed);
+      resumeTimeRef.current = restored.currentTime;
+      restoredPlaybackRef.current = {
+        volume: restored.volume,
+        muted: restored.muted,
+        wasPlaying: restored.wasPlaying
+      };
+      return;
+    }
+
+    // Ensure no background mini-player stays active when launching another full player
+    closeMiniPlayer();
+    restoredPlaybackRef.current = null;
+    resumeTimeRef.current = 0;
+
+    api
+      .getItemDetail(id)
+      .then((data) => {
+        setItem(data);
+        setOfflineError(false);
+        const fromUrl = searchParams.get('version');
+        const initial =
+          (fromUrl && data.versions.some((v) => v.id === fromUrl) ? fromUrl : null) ||
+          data.progress?.preferredVersionId ||
+          data.versions.find((v) => !v.isOriginal)?.id ||
+          data.versions[0]?.id ||
+          '';
+        setVersionId(initial);
+        const initialVer = data.versions.find((v) => v.id === initial) || data.versions[0];
+        setActiveSubIndex(
+          initialVer ? pickDefaultSubtitleIndex(initialVer.subtitles, getPlaybackPrefs()) : null
+        );
+        setSubOffsetSec(0);
+        if (data.progress && !data.progress.isCompleted && data.progress.positionSeconds > 5) {
+          resumeTimeRef.current = data.progress.positionSeconds;
+        }
+      })
+      .catch((err) => {
+        if (isOfflineError(err)) setOfflineError(true);
+      });
+  }, [id, searchParams, consumeResumeState, closeMiniPlayer]);
 
   const currentVersion: MediaVersionDto | undefined =
     item?.versions.find((v) => v.id === versionId) || item?.versions[0];
@@ -146,7 +190,18 @@ export const PlayerPage: React.FC = () => {
       if (resumeTimeRef.current > 0) {
         video.currentTime = resumeTimeRef.current;
       }
-      video.play().catch(() => {});
+      const restored = restoredPlaybackRef.current;
+      if (restored) {
+        video.volume = restored.volume;
+        video.muted = restored.muted;
+        video.playbackRate = playbackSpeed;
+        restoredPlaybackRef.current = null;
+        if (restored.wasPlaying) {
+          video.play().catch(() => {});
+        }
+      } else {
+        video.play().catch(() => {});
+      }
     };
 
     if (streamMode === 'direct' && audioTrack === 0) {
@@ -176,6 +231,31 @@ export const PlayerPage: React.FC = () => {
     };
   }, [currentVersion?.id, streamMode, audioTrack, splitCompare]);
 
+  // Track native Picture-in-Picture state & exit cleanly when leaving PlayerPage
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || splitCompare) {
+      setInPip(false);
+      return;
+    }
+    const onEnterPip = () => setInPip(true);
+    const onLeavePip = () => setInPip(false);
+    video.addEventListener('enterpictureinpicture', onEnterPip);
+    video.addEventListener('leavepictureinpicture', onLeavePip);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', onEnterPip);
+      video.removeEventListener('leavepictureinpicture', onLeavePip);
+    };
+  }, [item?.id, currentVersion?.id, splitCompare]);
+
+  useEffect(() => {
+    return () => {
+      if (videoRef.current && document.pictureInPictureElement === videoRef.current) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+    };
+  }, []);
+
   // Apply playback speed
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackSpeed;
@@ -195,12 +275,15 @@ export const PlayerPage: React.FC = () => {
     return () => window.clearInterval(t);
   }, [sleepEndsAt]);
 
-  // Load Trickplay storyboard sprite sheet lazily in background
+  // Load Trickplay storyboard sprite sheet lazily in background (skipped in Lightweight UI Mode)
   useEffect(() => {
-    if (!currentVersion?.id) return;
+    if (!currentVersion?.id || lightweightUi) {
+      setStoryboard(null);
+      return;
+    }
     setStoryboard(null);
     api.getStoryboard(currentVersion.id).then(setStoryboard).catch(() => {});
-  }, [currentVersion?.id]);
+  }, [currentVersion?.id, lightweightUi]);
 
   const handleSubtitleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -260,12 +343,15 @@ export const PlayerPage: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [activeSubIndex, subOffsetSec]);
 
-  // Periodic watch progress sync
+  // Periodic watch progress sync (skips redundant SQLite writes while paused)
   useEffect(() => {
     if (!item || !currentVersion) return;
-    const sync = () => {
+    let lastSyncedPos = -1;
+    const sync = (force = false) => {
       const video = videoRef.current;
       if (!video || !video.duration || Number.isNaN(video.duration)) return;
+      if (!force && video.paused && Math.abs(video.currentTime - lastSyncedPos) < 0.5) return;
+      lastSyncedPos = video.currentTime;
       api
         .updateProgress(item.id, {
           positionSeconds: video.currentTime,
@@ -274,10 +360,10 @@ export const PlayerPage: React.FC = () => {
         })
         .catch(() => {});
     };
-    const timer = window.setInterval(sync, 10000);
+    const timer = window.setInterval(() => sync(false), 10000);
     return () => {
       window.clearInterval(timer);
-      sync();
+      sync(true);
     };
   }, [item?.id, currentVersion?.id]);
 
@@ -376,8 +462,50 @@ export const PlayerPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  const enterMiniPlayer = () => {
+    if (!item || !currentVersion || splitCompare) return;
+    const v = videoRef.current;
+    const snapshot = {
+      item,
+      versionId: currentVersion.id,
+      streamMode,
+      audioTrack,
+      activeSubIndex,
+      subOffsetSec,
+      playbackSpeed,
+      currentTime: v ? v.currentTime : currentTime,
+      volume: v ? v.volume : 1,
+      muted: v ? v.muted : false,
+      wasPlaying: v ? !v.paused : false
+    };
+    if (v && document.pictureInPictureElement === v) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    if (joinedRoom) {
+      void leaveWatchParty();
+    }
+    openMiniPlayer(snapshot);
+    navigate(getReturnPath(item));
+  };
+
+  const togglePip = () => {
+    const v = videoRef.current;
+    if (!pipSupported || splitCompare || !v) return;
+    if (document.pictureInPictureElement === v) {
+      document.exitPictureInPicture().catch(() => {});
+      flashHud('Exited Picture-in-Picture');
+    } else {
+      v.requestPictureInPicture()
+        .then(() => flashHud('Picture-in-Picture'))
+        .catch(() => flashHud('Picture-in-Picture unavailable'));
+    }
+  };
+
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -396,6 +524,16 @@ export const PlayerPage: React.FC = () => {
           return;
         }
         navigate(-1);
+        return;
+      }
+      if (key === 'i' && !splitCompare) {
+        e.preventDefault();
+        enterMiniPlayer();
+        return;
+      }
+      if (key === 'p' && !splitCompare && pipSupported) {
+        e.preventDefault();
+        togglePip();
         return;
       }
       if (key === 'v') {
@@ -464,10 +602,17 @@ export const PlayerPage: React.FC = () => {
         v.currentTime = (v.duration * pct) / 100;
         flashHud(`${pct}%`);
       }
-    };
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
+
+  if ((!item || !currentVersion) && (offlineError || eventsOffline)) {
+    return <ServerOfflineState fullScreen onRetry={() => navigate(0)} />;
+  }
 
   if (!item || !currentVersion) {
     return <div className="min-h-screen bg-black flex items-center justify-center text-slate-400">Loading player...</div>;
@@ -627,18 +772,22 @@ export const PlayerPage: React.FC = () => {
                       ] as const).map(([val, lbl]) => (
                         <button
                           key={lbl}
+                          disabled={lightweightUi}
                           onClick={() => {
                             setLiveEnhance(val);
                             flashHud(val === 0 ? 'Live Enhance Off' : `Live Enhance: ${lbl}`);
                           }}
-                          className={`rounded-lg py-1 font-semibold ${
-                            liveEnhance === val ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300 hover:bg-white/15'
+                          className={`rounded-lg py-1 font-semibold disabled:opacity-40 disabled:cursor-not-allowed ${
+                            liveEnhance === val && !lightweightUi ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300 hover:bg-white/15'
                           }`}
                         >
                           {lbl}
                         </button>
                       ))}
                     </div>
+                    {lightweightUi && (
+                      <div className="mt-1 text-[10px] text-slate-400">Disabled while Lightweight UI Mode is enabled</div>
+                    )}
                   </div>
 
                   <div>
@@ -823,6 +972,31 @@ export const PlayerPage: React.FC = () => {
             </div>
           )}
 
+          {!splitCompare && (
+            <>
+              <button
+                onClick={enterMiniPlayer}
+                title="Minimize to Mini-Player (I)"
+                className="inline-flex items-center gap-1 rounded-lg bg-black/70 border border-white/20 px-2.5 py-1.5 text-xs text-white hover:bg-white/15"
+              >
+                <Minimize2 className="h-3.5 w-3.5" /> Mini-Player
+              </button>
+              {pipSupported && (
+                <button
+                  onClick={togglePip}
+                  title="Pop out Picture-in-Picture (P)"
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs border ${
+                    inPip
+                      ? 'bg-indigo-600/80 border-indigo-400 text-white'
+                      : 'bg-black/70 border-white/20 text-white hover:bg-white/15'
+                  }`}
+                >
+                  <PictureInPicture2 className="h-3.5 w-3.5" /> PiP
+                </button>
+              )}
+            </>
+          )}
+
           {item.nextEpisodeId && (
             <button
               onClick={() => navigate(`/play/${item.nextEpisodeId}`)}
@@ -864,7 +1038,9 @@ export const PlayerPage: React.FC = () => {
             crossOrigin="anonymous"
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
-              setCurrentTime(v.currentTime);
+              if (Math.abs(v.currentTime - currentTime) >= 0.5 || v.currentTime === 0) {
+                setCurrentTime(v.currentTime);
+              }
               if (
                 item.nextEpisodeId &&
                 !upNextCancelled &&
@@ -901,7 +1077,26 @@ export const PlayerPage: React.FC = () => {
           </video>
 
           {/* Optional WebGL2 Real-Time Enhance Overlay */}
-          <LiveEnhanceCanvas videoRef={videoRef} enabled={liveEnhance > 0} strength={liveEnhance || 0.75} />
+          <LiveEnhanceCanvas videoRef={videoRef} enabled={liveEnhance > 0 && !inPip && !lightweightUi} strength={liveEnhance || 0.75} />
+
+          {/* Native Picture-in-Picture Active Placeholder */}
+          {inPip && (
+            <div className="pointer-events-auto fixed inset-0 z-10 flex items-center justify-center bg-black/70">
+              <div className="flex flex-col items-center gap-3 rounded-2xl bg-surface/95 border border-white/15 px-6 py-5 shadow-2xl text-center">
+                <PictureInPicture2 className="h-8 w-8 text-indigo-400" />
+                <div>
+                  <div className="text-sm font-semibold text-white">Playing in Picture-in-Picture</div>
+                  <div className="text-xs text-slate-400 mt-0.5">Video is floating in a separate window</div>
+                </div>
+                <button
+                  onClick={togglePip}
+                  className="rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Return to Player
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Trickplay Hover Storyboard Scrub Strip */}
           {storyboard && (
@@ -1044,6 +1239,8 @@ export const PlayerPage: React.FC = () => {
                 ['S', 'Skip Intro / +85s'],
                 ['V', 'Original ↔ Upscaled'],
                 ['C', 'Split-Screen Compare'],
+                ['I', 'Mini-Player'],
+                ['P', 'Picture-in-Picture'],
                 ['N', 'Next Episode'],
                 ['Esc', 'Exit Player']
               ].map(([k, desc]) => (

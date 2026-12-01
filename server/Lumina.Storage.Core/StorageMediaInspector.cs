@@ -32,33 +32,83 @@ public static class StorageMediaInspector
             .ToList();
     }
 
+    public static List<StorageBrowseEntryDto> GetQuickShortcuts()
+    {
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        List<StorageBrowseEntryDto> result = [];
+
+        void TryAdd(string label, string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate) || !Directory.Exists(candidate)) return;
+            try
+            {
+                var norm = StoragePathGuard.NormalizePath(candidate);
+                if (seen.Add(norm))
+                    result.Add(new StorageBrowseEntryDto(label, norm));
+            }
+            catch { }
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        TryAdd("Videos", Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
+        if (!string.IsNullOrWhiteSpace(userProfile))
+            TryAdd("Downloads", Path.Combine(userProfile, "Downloads"));
+        TryAdd("Desktop", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        TryAdd("Home", userProfile);
+
+        return result;
+    }
+
     public static StorageBrowseResponseDto BrowseDirectory(
         string? path,
         IReadOnlyList<StorageShareRootDto>? allowedRoots)
     {
+        List<StorageBrowseEntryDto> shortcuts = allowedRoots is not null
+            ? allowedRoots
+                .Where(r => Directory.Exists(r.Path))
+                .Select(r => new StorageBrowseEntryDto(
+                    r.Name,
+                    StoragePathGuard.NormalizePath(r.Path),
+                    FreeBytes: r.FreeBytes,
+                    TotalBytes: r.TotalBytes))
+                .ToList()
+            : GetQuickShortcuts();
+
         if (string.IsNullOrWhiteSpace(path))
         {
             if (allowedRoots is { Count: > 0 })
             {
                 var roots = allowedRoots
                     .Where(r => Directory.Exists(r.Path))
-                    .Select(r => new StorageBrowseEntryDto($"{r.Name} ({r.Path})", StoragePathGuard.NormalizePath(r.Path)))
+                    .Select(r => new StorageBrowseEntryDto(
+                        $"{r.Name} ({r.Path})",
+                        StoragePathGuard.NormalizePath(r.Path),
+                        FreeBytes: r.FreeBytes,
+                        TotalBytes: r.TotalBytes))
                     .ToList();
-                return new StorageBrowseResponseDto(null, null, roots);
+                return new StorageBrowseResponseDto(null, null, roots, shortcuts);
             }
 
             if (allowedRoots is not null)
             {
-                return new StorageBrowseResponseDto(null, null, []);
+                return new StorageBrowseResponseDto(null, null, [], shortcuts);
             }
 
             var drives = DriveInfo.GetDrives()
                 .Where(d => d.IsReady)
-                .Select(d => new StorageBrowseEntryDto(
-                    string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.Name : $"{d.Name} ({d.VolumeLabel})",
-                    d.RootDirectory.FullName))
+                .Select(d =>
+                {
+                    long? free = null, total = null;
+                    try { free = d.AvailableFreeSpace; total = d.TotalSize; } catch { }
+                    return new StorageBrowseEntryDto(
+                        string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.Name : $"{d.Name} ({d.VolumeLabel})",
+                        d.RootDirectory.FullName,
+                        IsDrive: true,
+                        FreeBytes: free,
+                        TotalBytes: total);
+                })
                 .ToList();
-            return new StorageBrowseResponseDto(null, null, drives);
+            return new StorageBrowseResponseDto(null, null, drives, shortcuts);
         }
 
         var normalized = StoragePathGuard.NormalizePath(path);
@@ -68,14 +118,50 @@ public static class StorageMediaInspector
         if (!Directory.Exists(normalized))
             throw new DirectoryNotFoundException($"Directory does not exist: {normalized}");
 
-        List<StorageBrowseEntryDto> dirs = [];
+        var rawDirs = new List<string>();
         try
         {
             foreach (var d in Directory.GetDirectories(normalized).Order(NaturalComparer.Instance))
             {
                 var name = Path.GetFileName(d);
                 if (string.IsNullOrEmpty(name) || name.StartsWith('$') || name.StartsWith('.')) continue;
-                dirs.Add(new StorageBrowseEntryDto(name, d));
+                rawDirs.Add(d);
+            }
+        }
+        catch { }
+
+        bool peekChildVideos = rawDirs.Count <= 40;
+        var dirs = new List<StorageBrowseEntryDto>(rawDirs.Count);
+        foreach (var d in rawDirs)
+        {
+            int? childVidCount = null;
+            if (peekChildVideos)
+            {
+                try
+                {
+                    int seenEntries = 0, vids = 0;
+                    foreach (var f in Directory.EnumerateFiles(d))
+                    {
+                        if (++seenEntries > 200) break;
+                        if (VideoExtensions.Contains(Path.GetExtension(f))) vids++;
+                    }
+                    childVidCount = vids;
+                }
+                catch { }
+            }
+            dirs.Add(new StorageBrowseEntryDto(Path.GetFileName(d), d, VideoCount: childVidCount));
+        }
+
+        int currentVideoCount = 0;
+        var sampleVideos = new List<string>(4);
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(normalized).Order(NaturalComparer.Instance))
+            {
+                if (!VideoExtensions.Contains(Path.GetExtension(f))) continue;
+                currentVideoCount++;
+                if (sampleVideos.Count < 4)
+                    sampleVideos.Add(Path.GetFileName(f));
             }
         }
         catch { }
@@ -91,7 +177,41 @@ public static class StorageMediaInspector
                 parentPath = null;
         }
 
-        return new StorageBrowseResponseDto(normalized, parentPath, dirs);
+        return new StorageBrowseResponseDto(normalized, parentPath, dirs, shortcuts, currentVideoCount, sampleVideos);
+    }
+
+    public static StorageBrowseEntryDto CreateSubdirectory(
+        string parentPath,
+        string folderName,
+        IReadOnlyList<StorageShareRootDto>? allowedRoots,
+        string? managedOutputDir)
+    {
+        if (string.IsNullOrWhiteSpace(parentPath))
+            throw new ArgumentException("Open a folder before creating a subfolder.", nameof(parentPath));
+        if (string.IsNullOrWhiteSpace(folderName))
+            throw new ArgumentException("Folder name is required.", nameof(folderName));
+
+        var trimmed = folderName.Trim();
+        var invalidChars = Path.GetInvalidFileNameChars();
+        if (trimmed is "." or ".." ||
+            trimmed.Contains('/') ||
+            trimmed.Contains('\\') ||
+            trimmed.Contains(':') ||
+            trimmed.IndexOfAny(invalidChars) >= 0)
+        {
+            throw new ArgumentException("Folder name contains invalid characters.", nameof(folderName));
+        }
+
+        var normalizedParent = StoragePathGuard.NormalizePath(parentPath);
+        if (!Directory.Exists(normalizedParent))
+            throw new DirectoryNotFoundException($"Parent directory does not exist: {normalizedParent}");
+
+        var targetPath = StoragePathGuard.CombineSafeChildPath(normalizedParent, trimmed);
+        if (allowedRoots is not null && !StoragePathGuard.IsAllowedWritePath(targetPath, allowedRoots, managedOutputDir))
+            throw new UnauthorizedAccessException("Cannot create folder outside writable Storage Share Roots.");
+
+        Directory.CreateDirectory(targetPath);
+        return new StorageBrowseEntryDto(trimmed, targetPath, VideoCount: 0);
     }
 
     public static List<StorageDriveDto> ProbeDrives()

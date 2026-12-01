@@ -40,10 +40,18 @@ public class ComputeNodeRegistry : BackgroundService
     private readonly ConcurrentDictionary<Guid, CachedNodeState> _nodeStates = new();
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<(string FilePath, string? Sha256)>> _pushWaiters = new();
     private readonly ConcurrentDictionary<Guid, Action<ComputeUpscaleProgressDto>> _progressCallbacks = new();
+    private readonly SemaphoreSlim _signal = new(0, 1);
 
+    private volatile int _enabledNodeCount;
     private NodeTelemetryDto? _cachedLocalTelemetry;
     private DateTime _localTelemetryAt = DateTime.MinValue;
     private string? _discoveredServerBaseUrl;
+
+    public void NotifyNodesChanged()
+    {
+        try { if (_signal.CurrentCount == 0) _signal.Release(); }
+        catch (SemaphoreFullException) { }
+    }
 
     public ComputeNodeRegistry(
         IServiceScopeFactory scopeFactory,
@@ -218,6 +226,10 @@ public class ComputeNodeRegistry : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
         var nodes = await db.ComputeNodes.Where(n => n.IsEnabled).ToListAsync(ct);
+        var prevCount = _enabledNodeCount;
+        _enabledNodeCount = nodes.Count;
+        if (nodes.Count > 0 && prevCount == 0)
+            NotifyNodesChanged();
 
         foreach (var n in nodes)
         {
@@ -394,7 +406,10 @@ public class ComputeNodeRegistry : BackgroundService
                 _logger.LogDebug("Compute telemetry poll error: {Msg}", ex.Message);
             }
 
-            try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
+            try
+            {
+                await _signal.WaitAsync(_enabledNodeCount > 0 ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60), stoppingToken);
+            }
             catch (OperationCanceledException) { break; }
         }
     }

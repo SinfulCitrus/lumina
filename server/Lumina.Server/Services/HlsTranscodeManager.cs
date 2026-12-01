@@ -250,6 +250,9 @@ public class HlsTranscodeManager : BackgroundService
         }
         catch { }
 
+        try { session.Process?.Dispose(); }
+        catch { }
+
         try
         {
             if (!string.IsNullOrWhiteSpace(session.OutputDir) && Directory.Exists(session.OutputDir))

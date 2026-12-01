@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -11,6 +12,7 @@ using Lumina.Server.Services.Storage;
 using Lumina.Server.Services.Upscaling;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 
 var repoRoot = FindRepoRoot(Directory.GetCurrentDirectory()) ?? FindRepoRoot(AppContext.BaseDirectory);
@@ -31,10 +33,12 @@ var dataDir = string.IsNullOrWhiteSpace(configuredData) ? Path.Combine(appRoot, 
 Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "lumina.db");
 
-builder.Services.AddDbContext<LuminaDbContext>(opt =>
+builder.Services.AddSingleton<SqlitePragmaInterceptor>();
+builder.Services.AddDbContextPool<LuminaDbContext>((sp, opt) =>
     opt.UseSqlite(
-        $"Data Source={dbPath};Cache=Shared",
-        sqlite => sqlite.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)));
+        $"Data Source={dbPath}",
+        sqlite => sqlite.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery))
+       .AddInterceptors(sp.GetRequiredService<SqlitePragmaInterceptor>()));
 
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<FfprobeService>();
@@ -51,7 +55,8 @@ builder.Services.AddSingleton<UpscaleWorkerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UpscaleWorkerService>());
 
 builder.Services.AddHostedService<LanDiscoveryService>();
-builder.Services.AddHostedService<LibraryWatcherService>();
+builder.Services.AddSingleton<LibraryWatcherService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<LibraryWatcherService>());
 
 // Downloads Hub (Security & Privacy First)
 builder.Services.AddSingleton<DownloadPolicyService>();
@@ -156,7 +161,14 @@ app.UseCors();
 app.MapOpenApi(); // Serves /openapi/v1.json natively in .NET 11
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        if (ctx.Context.Request.Path.StartsWithSegments("/assets"))
+            ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+    }
+});
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -195,7 +207,7 @@ app.Run();
 static string BootstrapDatabaseAndSecret(string dbPath, string? configuredSecret)
 {
     var dbOpt = new DbContextOptionsBuilder<LuminaDbContext>()
-        .UseSqlite($"Data Source={dbPath};Cache=Shared")
+        .UseSqlite($"Data Source={dbPath}")
         .Options;
 
     using var db = new LuminaDbContext(dbOpt);

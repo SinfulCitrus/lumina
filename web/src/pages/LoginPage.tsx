@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { LuminaLogo } from '../components/LuminaLogo';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
 import type { AuthStatusResponse } from '../types';
@@ -8,6 +9,7 @@ import type { AuthStatusResponse } from '../types';
 export const LoginPage: React.FC = () => {
   const { loginSuccess } = useAuth();
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
+  const [offline, setOffline] = useState(false);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [serverName, setServerName] = useState('');
@@ -15,13 +17,32 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api.getAuthStatus().then((s) => {
-      setStatus(s);
-      setServerName(s.serverName);
-      if (s.profiles.length === 1) setUsername(s.profiles[0].username);
-    });
+  const loadStatus = useCallback(() => {
+    api
+      .getAuthStatus()
+      .then((s) => {
+        setStatus(s);
+        setOffline(false);
+        setServerName(s.serverName);
+        if (s.profiles.length === 1) setUsername(s.profiles[0].username);
+      })
+      .catch(() => setOffline(true));
   }, []);
+
+  useEffect(() => {
+    loadStatus();
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (!offline) return;
+    const onOnline = () => loadStatus();
+    window.addEventListener('online', onOnline);
+    const t = window.setInterval(loadStatus, 5000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(t);
+    };
+  }, [offline, loadStatus]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,6 +60,10 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  if (!status && offline) {
+    return <ServerOfflineState fullScreen onRetry={loadStatus} />;
+  }
+
   if (!status) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-obsidian text-slate-400">
@@ -54,9 +79,7 @@ export const LoginPage: React.FC = () => {
 
       <div className="relative w-full max-w-md rounded-2xl bg-surface/90 backdrop-blur-xl border border-white/10 p-8 shadow-2xl">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/30 mb-3">
-            <Sparkles className="h-6 w-6 text-white" />
-          </div>
+          <LuminaLogo size={56} className="mb-3" />
           <h1 className="text-2xl font-bold text-white">
             {status.needsSetup ? 'Welcome to Lumina' : status.serverName}
           </h1>

@@ -52,12 +52,21 @@ public record StorageFileEntryDto(
     long SizeBytes,
     DateTime LastWriteUtc);
 
-public record StorageBrowseEntryDto(string Name, string FullPath);
+public record StorageBrowseEntryDto(
+    string Name,
+    string FullPath,
+    int? VideoCount = null,
+    bool IsDrive = false,
+    long? FreeBytes = null,
+    long? TotalBytes = null);
 
 public record StorageBrowseResponseDto(
     string? CurrentPath,
     string? ParentPath,
-    List<StorageBrowseEntryDto> Directories);
+    List<StorageBrowseEntryDto> Directories,
+    List<StorageBrowseEntryDto>? Shortcuts = null,
+    int CurrentVideoCount = 0,
+    List<string>? SampleVideos = null);
 
 public record StorageProbeSubtitleDto(
     int Index,

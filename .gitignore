@@ -14,7 +14,7 @@ server/Lumina.Server/wwwroot/
 
 # Tools & Runtime Data
 tools/
-data/
+/data/
 compute-data/
 compute-config.json
 storage-data/

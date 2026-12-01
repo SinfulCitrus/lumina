@@ -8,13 +8,17 @@ import {
   FolderPlus,
   Info,
   Play,
+  RefreshCw,
   Shuffle,
   SlidersHorizontal,
   Sparkles,
   X
 } from 'lucide-react';
-import { api, formatDuration } from '../api';
+import { api, formatDuration, isOfflineError } from '../api';
 import { MediaCard, SeriesCard } from '../components/MediaCard';
+import { QuickAddLibraryModal } from '../components/QuickAddLibraryModal';
+import { ServerOfflineState } from '../components/ServerOfflineState';
+import { useAuth } from '../context/AuthContext';
 import { useEvents } from '../context/EventsContext';
 import type { CollectionDetailDto, HomeFeedDto } from '../types';
 
@@ -61,22 +65,48 @@ function loadLayout(): HomeLayoutConfig {
 }
 
 export const HomePage: React.FC = () => {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [feed, setFeed] = useState<HomeFeedDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [offlineError, setOfflineError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
   const customizeRef = useRef<HTMLDivElement | null>(null);
   const [pinnedCollections, setPinnedCollections] = useState<CollectionDetailDto[]>([]);
   const [layout, setLayout] = useState<HomeLayoutConfig>(loadLayout);
   const [customizing, setCustomizing] = useState(false);
-  const { lastLibraryUpdate, lastUpscaleComplete } = useEvents();
+  const { reconnectCount, offline: eventsOffline, lastLibraryUpdate, lastUpscaleComplete } = useEvents();
 
   const loadFeed = () => {
-    api.getHome().then(setFeed);
-    api.getCollections(true).then((cols) => {
-      Promise.all(cols.map((c) => api.getCollectionDetail(c.id))).then(setPinnedCollections);
-    });
+    setLoading((prev) => prev || !feed);
+    setLoadError(null);
+    api
+      .getHome()
+      .then((res) => {
+        setFeed(res);
+        setOfflineError(false);
+      })
+      .catch((err) => {
+        if (isOfflineError(err)) {
+          setOfflineError(true);
+        } else {
+          setLoadError(err instanceof Error ? err.message : 'Failed to load library');
+        }
+      })
+      .finally(() => setLoading(false));
+
+    api
+      .getCollections(true)
+      .then((cols) => {
+        Promise.all(cols.map((c) => api.getCollectionDetail(c.id)))
+          .then(setPinnedCollections)
+          .catch(() => {});
+      })
+      .catch(() => {});
   };
 
-  useEffect(loadFeed, [lastLibraryUpdate, lastUpscaleComplete]);
+  useEffect(loadFeed, [lastLibraryUpdate, lastUpscaleComplete, reconnectCount]);
 
   useEffect(() => {
     if (!customizing) return;
@@ -123,9 +153,31 @@ export const HomePage: React.FC = () => {
     loadFeed();
   };
 
-  if (!feed) {
+  if (!feed && (offlineError || eventsOffline)) {
+    return <ServerOfflineState onRetry={loadFeed} />;
+  }
+
+  if (!feed && loadError) {
+    return (
+      <div className="flex flex-col items-center justify-center py-28 px-6 text-center">
+        <h2 className="text-xl font-bold text-white">Couldn't Load Library</h2>
+        <p className="mt-2 max-w-md text-sm text-slate-400">{loadError}</p>
+        <button
+          type="button"
+          onClick={loadFeed}
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white"
+        >
+          <RefreshCw className="h-4 w-4" /> Try Again
+        </button>
+      </div>
+    );
+  }
+
+  if (!feed && loading) {
     return <div className="p-8 text-slate-400">Loading your library...</div>;
   }
+
+  if (!feed) return null;
 
   const isEmpty =
     !feed.hero &&
@@ -139,17 +191,38 @@ export const HomePage: React.FC = () => {
         <div className="rounded-2xl bg-indigo-500/15 border border-indigo-500/30 p-5 mb-5">
           <FolderPlus className="h-12 w-12 text-indigo-400" />
         </div>
-        <h2 className="text-2xl font-bold text-white">Your library is ready</h2>
+        <h2 className="text-2xl font-bold text-white">Nothing added yet</h2>
         <p className="mt-2 max-w-md text-sm text-slate-400">
-          Add your first Movies or TV Shows folder from your PC in Settings to start streaming across your local network
-          and upscaling with your RTX GPU.
+          {user?.isAdmin
+            ? 'Add your first Movies or TV Shows folder to start streaming across your local network and upscaling with your GPU.'
+            : 'No media libraries have been added yet. Ask an admin to add a Movies or TV Shows folder.'}
         </p>
-        <Link
-          to="/settings"
-          className="mt-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white"
-        >
-          Add Media Folder
-        </Link>
+        {user?.isAdmin && (
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white"
+            >
+              <FolderPlus className="h-4 w-4" /> Add Media Folder
+            </button>
+            <Link
+              to="/settings#settings-libraries"
+              className="rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 px-5 py-2.5 text-sm font-semibold text-slate-200"
+            >
+              Open Library Settings
+            </Link>
+          </div>
+        )}
+        {showAddModal && (
+          <QuickAddLibraryModal
+            onClose={() => setShowAddModal(false)}
+            onAdded={() => {
+              setShowAddModal(false);
+              loadFeed();
+            }}
+          />
+        )}
       </div>
     );
   }

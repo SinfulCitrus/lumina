@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import * as signalR from '@microsoft/signalr';
 import { getToken } from '../api';
 import { useAuth } from './AuthContext';
@@ -45,6 +45,8 @@ export interface LiveScanProgress {
 
 interface EventsContextValue {
   connected: boolean;
+  reconnectCount: number;
+  offline: boolean;
   upscaleProgress: Record<string, LiveUpscaleProgress>;
   downloadProgress: Record<string, LiveDownloadProgress>;
   vpnStatusEvent: VpnStatusDto | null;
@@ -56,6 +58,8 @@ interface EventsContextValue {
 
 const EventsContext = createContext<EventsContextValue>({
   connected: false,
+  reconnectCount: 0,
+  offline: false,
   upscaleProgress: {},
   downloadProgress: {},
   vpnStatusEvent: null,
@@ -65,9 +69,28 @@ const EventsContext = createContext<EventsContextValue>({
   lastDownloadUpdate: 0
 });
 
+const TERMINAL_UPSCALE: Set<UpscaleJobStatus> = new Set(['Completed', 'Failed', 'Cancelled']);
+const TERMINAL_DOWNLOAD: Set<DownloadStatus> = new Set(['Completed', 'Failed', 'Cancelled']);
+
+function pruneProgressMap<T extends { status: string }>(
+  next: Record<string, T>,
+  terminalSet: Set<string>,
+  maxEntries = 20
+): Record<string, T> {
+  const keys = Object.keys(next);
+  if (keys.length <= maxEntries) return next;
+  for (const k of keys) {
+    if (Object.keys(next).length <= maxEntries) break;
+    if (terminalSet.has(next[k].status)) delete next[k];
+  }
+  return next;
+}
+
 export const EventsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const [connected, setConnected] = useState(false);
+  const [reconnectCount, setReconnectCount] = useState(0);
+  const [offline, setOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
   const [upscaleProgress, setUpscaleProgress] = useState<Record<string, LiveUpscaleProgress>>({});
   const [downloadProgress, setDownloadProgress] = useState<Record<string, LiveDownloadProgress>>({});
   const [vpnStatusEvent, setVpnStatusEvent] = useState<VpnStatusDto | null>(null);
@@ -87,18 +110,50 @@ export const EventsProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .build();
 
     conn.on('UpscaleProgress', (p: LiveUpscaleProgress) => {
-      setUpscaleProgress((prev) => ({ ...prev, [p.id]: p }));
+      setUpscaleProgress((prev) => {
+        const next = { ...prev };
+        if (TERMINAL_UPSCALE.has(p.status)) {
+          delete next[p.id];
+          return next;
+        }
+        next[p.id] = p;
+        return pruneProgressMap(next, TERMINAL_UPSCALE);
+      });
     });
 
-    conn.on('UpscaleCompleted', () => {
+    conn.on('UpscaleCompleted', (ev?: { id?: string }) => {
+      if (ev?.id) {
+        setUpscaleProgress((prev) => {
+          if (!(ev.id! in prev)) return prev;
+          const next = { ...prev };
+          delete next[ev.id!];
+          return next;
+        });
+      }
       setLastUpscaleComplete(Date.now());
     });
 
     conn.on('DownloadProgress', (d: LiveDownloadProgress) => {
-      setDownloadProgress((prev) => ({ ...prev, [d.id]: d }));
+      setDownloadProgress((prev) => {
+        const next = { ...prev };
+        if (TERMINAL_DOWNLOAD.has(d.status)) {
+          delete next[d.id];
+          return next;
+        }
+        next[d.id] = d;
+        return pruneProgressMap(next, TERMINAL_DOWNLOAD);
+      });
     });
 
-    conn.on('DownloadUpdated', () => {
+    conn.on('DownloadUpdated', (ev?: { id?: string; status?: DownloadStatus }) => {
+      if (ev?.id && (!ev.status || TERMINAL_DOWNLOAD.has(ev.status) || (ev.status as string) === 'Deleted')) {
+        setDownloadProgress((prev) => {
+          if (!(ev.id! in prev)) return prev;
+          const next = { ...prev };
+          delete next[ev.id!];
+          return next;
+        });
+      }
       setLastDownloadUpdate(Date.now());
     });
 
@@ -117,33 +172,71 @@ export const EventsProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     conn
       .start()
-      .then(() => setConnected(true))
-      .catch(() => setConnected(false));
+      .then(() => {
+        setConnected(true);
+        setOffline(false);
+      })
+      .catch(() => {
+        setConnected(false);
+        setOffline(true);
+      });
 
-    conn.onreconnected(() => setConnected(true));
-    conn.onclose(() => setConnected(false));
+    conn.onreconnecting(() => {
+      setConnected(false);
+      setOffline(true);
+    });
+    conn.onreconnected(() => {
+      setConnected(true);
+      setOffline(false);
+      setReconnectCount((n) => n + 1);
+    });
+    conn.onclose(() => {
+      setConnected(false);
+      setOffline(true);
+    });
+
+    const onBrowserOffline = () => setOffline(true);
+    const onBrowserOnline = () => {
+      if (conn.state === signalR.HubConnectionState.Connected) setOffline(false);
+    };
+    window.addEventListener('offline', onBrowserOffline);
+    window.addEventListener('online', onBrowserOnline);
 
     return () => {
+      window.removeEventListener('offline', onBrowserOffline);
+      window.removeEventListener('online', onBrowserOnline);
       conn.stop();
     };
   }, [user]);
 
-  return (
-    <EventsContext.Provider
-      value={{
-        connected,
-        upscaleProgress,
-        downloadProgress,
-        vpnStatusEvent,
-        scanProgress,
-        lastLibraryUpdate,
-        lastUpscaleComplete,
-        lastDownloadUpdate
-      }}
-    >
-      {children}
-    </EventsContext.Provider>
+  const value = useMemo<EventsContextValue>(
+    () => ({
+      connected,
+      reconnectCount,
+      offline,
+      upscaleProgress,
+      downloadProgress,
+      vpnStatusEvent,
+      scanProgress,
+      lastLibraryUpdate,
+      lastUpscaleComplete,
+      lastDownloadUpdate
+    }),
+    [
+      connected,
+      reconnectCount,
+      offline,
+      upscaleProgress,
+      downloadProgress,
+      vpnStatusEvent,
+      scanProgress,
+      lastLibraryUpdate,
+      lastUpscaleComplete,
+      lastDownloadUpdate
+    ]
   );
+
+  return <EventsContext.Provider value={value}>{children}</EventsContext.Provider>;
 };
 
 export function useEvents() {

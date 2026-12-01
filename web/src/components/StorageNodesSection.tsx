@@ -23,7 +23,8 @@ import type {
 export const StorageNodesSection: React.FC<{
   onMessage?: (msg: string) => void;
   onNodesChanged?: () => void;
-}> = ({ onMessage, onNodesChanged }) => {
+  onOverviewLoaded?: (ov: StorageNodesOverviewDto) => void;
+}> = ({ onMessage, onNodesChanged, onOverviewLoaded }) => {
   const [overview, setOverview] = useState<StorageNodesOverviewDto | null>(null);
   const [discovered, setDiscovered] = useState<DiscoveredStorageNodeDto[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -42,13 +43,28 @@ export const StorageNodesSection: React.FC<{
   const [saving, setSaving] = useState(false);
 
   const load = () => {
-    api.getStorageNodes().then(setOverview).catch(() => {});
+    api
+      .getStorageNodes()
+      .then((ov) => {
+        setOverview(ov);
+        onOverviewLoaded?.(ov);
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
     load();
-    const t = window.setInterval(load, 8000);
-    return () => window.clearInterval(t);
+    const t = window.setInterval(() => {
+      if (!document.hidden) load();
+    }, 20000);
+    const onVis = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
   const handleScanLan = async () => {
@@ -120,7 +136,7 @@ export const StorageNodesSection: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-            <HardDrive className="h-5 w-5 text-sky-400" /> Storage Nodes
+            <HardDrive className="h-5 w-5 text-indigo-400" /> Storage Nodes
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             Run <code className="text-slate-200">Lumina.Storage</code> on other PCs/NAS boxes to pool multiple storage servers cleanly without conflicts or SMB wrangling, or keep everything on this PC.

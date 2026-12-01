@@ -51,6 +51,21 @@ public class DashboardController(
         }
     }
 
+    public record CreateDashboardDirectoryRequest(string ParentPath, string Name);
+
+    [HttpPost("mkdir")]
+    public ActionResult<StorageBrowseEntryDto> CreateDirectory([FromBody] CreateDashboardDirectoryRequest req)
+    {
+        try
+        {
+            return Ok(StorageMediaInspector.CreateSubdirectory(req.ParentPath, req.Name, allowedRoots: null, managedOutputDir: null));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
     [HttpPost("roots")]
     public ActionResult<StorageShareRootDto> AddRoot([FromBody] AddShareRootRequest req)
     {

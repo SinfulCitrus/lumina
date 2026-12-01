@@ -12,7 +12,8 @@ import {
   XCircle,
   Zap
 } from 'lucide-react';
-import { api, formatBytes } from '../api';
+import { api, formatBytes, isOfflineError } from '../api';
+import { ServerOfflineState } from '../components/ServerOfflineState';
 import { useAuth } from '../context/AuthContext';
 import { useEvents } from '../context/EventsContext';
 import type { ComputeNodesOverviewDto, SystemInfoDto, UpscaleJobDto, UpscalePresetDto, UpscaleQueueStatusDto } from '../types';
@@ -24,20 +25,32 @@ export const UpscalePage: React.FC = () => {
   const [sysInfo, setSysInfo] = useState<SystemInfoDto | null>(null);
   const [queueStatus, setQueueStatus] = useState<UpscaleQueueStatusDto | null>(null);
   const [computeOverview, setComputeOverview] = useState<ComputeNodesOverviewDto | null>(null);
+  const [offlineError, setOfflineError] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const { upscaleProgress, lastUpscaleComplete } = useEvents();
+  const { reconnectCount, offline: eventsOffline, upscaleProgress, lastUpscaleComplete } = useEvents();
 
   const load = () => {
-    api.getJobs().then(setJobs);
-    api.getPresets().then(setPresets);
-    api.getSystemInfo().then(setSysInfo);
-    api.getUpscaleQueueStatus().then(setQueueStatus);
+    const onErr = (err: unknown) => {
+      if (isOfflineError(err)) setOfflineError(true);
+    };
+    Promise.all([
+      api.getJobs().then(setJobs),
+      api.getPresets().then(setPresets),
+      api.getSystemInfo().then(setSysInfo),
+      api.getUpscaleQueueStatus().then(setQueueStatus)
+    ])
+      .then(() => setOfflineError(false))
+      .catch(onErr);
     if (user?.isAdmin) {
-      api.getComputeNodes().then(setComputeOverview).catch(() => {});
+      api.getComputeNodes().then(setComputeOverview).catch(onErr);
     }
   };
 
-  useEffect(load, [lastUpscaleComplete]);
+  useEffect(load, [lastUpscaleComplete, reconnectCount]);
+
+  if (!sysInfo && (offlineError || eventsOffline)) {
+    return <ServerOfflineState onRetry={load} />;
+  }
 
   const updatePolicy = async (patch: Partial<UpscaleQueueStatusDto>) => {
     const updated = await api.updateUpscaleQueuePolicy(patch);

@@ -11,15 +11,18 @@ public class TorrentWatchFolderService : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DownloadPolicyService _policyService;
+    private readonly DownloadManagerService _downloadManager;
     private readonly ILogger<TorrentWatchFolderService> _logger;
 
     public TorrentWatchFolderService(
         IServiceScopeFactory scopeFactory,
         DownloadPolicyService policyService,
+        DownloadManagerService downloadManager,
         ILogger<TorrentWatchFolderService> logger)
     {
         _scopeFactory = scopeFactory;
         _policyService = policyService;
+        _downloadManager = downloadManager;
         _logger = logger;
     }
 
@@ -27,12 +30,14 @@ public class TorrentWatchFolderService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var delaySeconds = 60;
             try
             {
                 var policy = await _policyService.GetPolicyAsync(stoppingToken);
-                if (policy.WatchFolderEnabled &&
-                    !string.IsNullOrWhiteSpace(policy.WatchFolderPath) &&
-                    Directory.Exists(policy.WatchFolderPath))
+                var watchConfigured = policy.WatchFolderEnabled && !string.IsNullOrWhiteSpace(policy.WatchFolderPath);
+                if (watchConfigured) delaySeconds = 5;
+
+                if (watchConfigured && Directory.Exists(policy.WatchFolderPath))
                 {
                     var torrentFiles = Directory.GetFiles(policy.WatchFolderPath, "*.torrent", SearchOption.TopDirectoryOnly);
                     if (torrentFiles.Length > 0)
@@ -70,6 +75,7 @@ public class TorrentWatchFolderService : BackgroundService
                                     StatusMessage = "Added from Watch Folder"
                                 });
                                 await db.SaveChangesAsync(stoppingToken);
+                                _downloadManager.NotifyWork();
 
                                 var dest = Path.Combine(processedDir, Path.GetFileName(file));
                                 File.Move(file, dest, overwrite: true);
@@ -92,7 +98,7 @@ public class TorrentWatchFolderService : BackgroundService
                 _logger.LogDebug("Watch folder tick error: {Msg}", ex.Message);
             }
 
-            try { await Task.Delay(5000, stoppingToken); }
+            try { await Task.Delay(TimeSpan.FromSeconds(delaySeconds), stoppingToken); }
             catch (OperationCanceledException) { break; }
         }
     }

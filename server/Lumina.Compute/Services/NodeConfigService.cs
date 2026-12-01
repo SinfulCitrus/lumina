@@ -53,8 +53,10 @@ public class NodeConfigService
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private readonly IConfiguration _config;
-    private readonly SemaphoreSlim _lock = new(1, 1);
+    private readonly Lock _lock = new();
+    private readonly SemaphoreSlim _gpuProbeLock = new(1, 1);
     private NodeConfigData _data;
+    private StaticToolsProbeResult? _cachedStaticTools;
     private GpuTelemetryDto? _cachedGpu;
     private DateTime _gpuCachedAt = DateTime.MinValue;
 
@@ -137,6 +139,8 @@ public class NodeConfigService
             if (req.PathMappings is not null) _data.PathMappings = req.PathMappings;
 
             SaveLocked();
+            _cachedStaticTools = null;
+            _cachedGpu = null;
             return GetConfigSnapshot();
         }
     }
@@ -162,13 +166,27 @@ public class NodeConfigService
 
     public async Task<GpuTelemetryDto> GetGpuTelemetryAsync(bool forceRefresh = false, CancellationToken ct = default)
     {
-        if (!forceRefresh && _cachedGpu is not null && DateTime.UtcNow - _gpuCachedAt < TimeSpan.FromSeconds(4))
+        if (!forceRefresh && _cachedGpu is not null && DateTime.UtcNow - _gpuCachedAt < TimeSpan.FromSeconds(5))
             return _cachedGpu;
 
-        var probed = await GpuTelemetryProbe.ProbeAsync(GetToolsConfig(), ct);
-        _cachedGpu = probed;
-        _gpuCachedAt = DateTime.UtcNow;
-        return probed;
+        await _gpuProbeLock.WaitAsync(ct);
+        try
+        {
+            if (!forceRefresh && _cachedGpu is not null && DateTime.UtcNow - _gpuCachedAt < TimeSpan.FromSeconds(5))
+                return _cachedGpu;
+
+            if (forceRefresh || _cachedStaticTools is null)
+                _cachedStaticTools = await GpuTelemetryProbe.ProbeStaticToolsAsync(GetToolsConfig(), ct);
+
+            var probed = await GpuTelemetryProbe.ProbeDynamicAsync(_cachedStaticTools, ct);
+            _cachedGpu = probed;
+            _gpuCachedAt = DateTime.UtcNow;
+            return probed;
+        }
+        finally
+        {
+            _gpuProbeLock.Release();
+        }
     }
 
     public (bool CanRun, bool GamingPaused, string Reason) EvaluateCanRun(GpuTelemetryDto gpu)

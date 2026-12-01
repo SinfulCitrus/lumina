@@ -43,6 +43,13 @@ public class StorageConfigService
     private readonly Lock _lock = new();
     private StorageConfigData _data;
     private int _activeTransfers;
+    private StorageTelemetryDto? _cachedTelemetry;
+    private DateTime _telemetryCachedAt = DateTime.MinValue;
+    private List<string>? _cachedLanUrls;
+    private DateTime _lanUrlsCachedAt = DateTime.MinValue;
+    private readonly Dictionary<string, bool> _toolAvailableCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public event Action? ShareRootsChanged;
 
     public string AppRootDir { get; }
     public string DataDir { get; }
@@ -133,6 +140,9 @@ public class StorageConfigService
             }
 
             SaveLocked();
+            _cachedTelemetry = null;
+            _telemetryCachedAt = DateTime.MinValue;
+            _toolAvailableCache.Clear();
             return GetConfigSnapshot();
         }
     }
@@ -146,6 +156,7 @@ public class StorageConfigService
         if (!Directory.Exists(normalized))
             throw new DirectoryNotFoundException($"Directory does not exist: {normalized}");
 
+        StorageShareRootDto dto;
         lock (_lock)
         {
             var existing = _data.ShareRoots.FirstOrDefault(r => string.Equals(
@@ -158,38 +169,63 @@ public class StorageConfigService
                 existing.Name = name.Trim();
                 existing.ReadOnly = readOnly;
                 SaveLocked();
-                return ToDto(existing);
+                _cachedTelemetry = null;
+                _telemetryCachedAt = DateTime.MinValue;
+                dto = ToDto(existing);
             }
-
-            var root = new StorageShareRootConfig
+            else
             {
-                Id = Guid.NewGuid().ToString("N")[..12],
-                Name = name.Trim(),
-                Path = normalized,
-                ReadOnly = readOnly
-            };
-            _data.ShareRoots.Add(root);
-            SaveLocked();
-            return ToDto(root);
+                var root = new StorageShareRootConfig
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    Name = name.Trim(),
+                    Path = normalized,
+                    ReadOnly = readOnly
+                };
+                _data.ShareRoots.Add(root);
+                SaveLocked();
+                _cachedTelemetry = null;
+                _telemetryCachedAt = DateTime.MinValue;
+                dto = ToDto(root);
+            }
         }
+        ShareRootsChanged?.Invoke();
+        return dto;
     }
 
     public bool RemoveShareRoot(string id)
     {
+        bool removed;
         lock (_lock)
         {
-            var removed = _data.ShareRoots.RemoveAll(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) > 0;
-            if (removed) SaveLocked();
-            return removed;
+            removed = _data.ShareRoots.RemoveAll(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                SaveLocked();
+                _cachedTelemetry = null;
+                _telemetryCachedAt = DateTime.MinValue;
+            }
+        }
+        if (removed) ShareRootsChanged?.Invoke();
+        return removed;
+    }
+
+    public List<(string Id, string Path)> GetShareRootEntries()
+    {
+        lock (_lock)
+        {
+            return _data.ShareRoots.Select(r => (r.Id, r.Path)).ToList();
         }
     }
 
     public List<StorageShareRootDto> GetShareRootDtos()
     {
+        List<StorageShareRootConfig> copy;
         lock (_lock)
         {
-            return _data.ShareRoots.Select(ToDto).ToList();
+            copy = [.. _data.ShareRoots];
         }
+        return copy.Select(ToDto).ToList();
     }
 
     public (string FfmpegPath, string FfprobePath) GetToolPaths()
@@ -206,6 +242,15 @@ public class StorageConfigService
 
     public StorageTelemetryDto GetTelemetry(long latestChangeSeq)
     {
+        if (_cachedTelemetry is not null && DateTime.UtcNow - _telemetryCachedAt < TimeSpan.FromSeconds(30))
+        {
+            return _cachedTelemetry with
+            {
+                ActiveTransfers = ActiveTransfers,
+                LatestChangeSeq = latestChangeSeq
+            };
+        }
+
         var cfg = GetConfigSnapshot();
         var roots = GetShareRootDtos();
         var drives = StorageMediaInspector.ProbeDrives();
@@ -214,7 +259,7 @@ public class StorageConfigService
         var totalFree = drives.Sum(d => d.FreeBytes);
         var totalCap = drives.Sum(d => d.TotalBytes);
 
-        return new StorageTelemetryDto(
+        var telemetry = new StorageTelemetryDto(
             NodeId: cfg.NodeId,
             NodeName: cfg.NodeName,
             Version: "1.0.0",
@@ -229,10 +274,17 @@ public class StorageConfigService
             Drives: drives,
             ShareRoots: roots,
             LanUrls: GetLanUrls());
+
+        _cachedTelemetry = telemetry;
+        _telemetryCachedAt = DateTime.UtcNow;
+        return telemetry;
     }
 
     public List<string> GetLanUrls()
     {
+        if (_cachedLanUrls is not null && DateTime.UtcNow - _lanUrlsCachedAt < TimeSpan.FromSeconds(60))
+            return _cachedLanUrls;
+
         List<string> urls = [];
         try
         {
@@ -258,7 +310,9 @@ public class StorageConfigService
         if (urls.Count == 0)
             urls.Add($"http://localhost:{HttpPort}");
 
-        return urls.Distinct().ToList();
+        _cachedLanUrls = urls.Distinct().ToList();
+        _lanUrlsCachedAt = DateTime.UtcNow;
+        return _cachedLanUrls;
     }
 
     private static StorageShareRootDto ToDto(StorageShareRootConfig r)
@@ -325,16 +379,33 @@ public class StorageConfigService
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    private static bool IsToolAvailable(string pathOrName)
+    private bool IsToolAvailable(string pathOrName)
     {
-        if (File.Exists(pathOrName)) return true;
-        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        lock (_lock)
         {
-            if (File.Exists(Path.Combine(dir, pathOrName)) || File.Exists(Path.Combine(dir, pathOrName + ".exe")))
-                return true;
+            if (_toolAvailableCache.TryGetValue(pathOrName, out var cached))
+                return cached;
         }
-        return false;
+
+        var found = File.Exists(pathOrName);
+        if (!found)
+        {
+            var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (File.Exists(Path.Combine(dir, pathOrName)) || File.Exists(Path.Combine(dir, pathOrName + ".exe")))
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        lock (_lock)
+        {
+            _toolAvailableCache[pathOrName] = found;
+        }
+        return found;
     }
 
     private static string GeneratePairingKey() =>

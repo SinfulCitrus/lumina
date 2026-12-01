@@ -100,8 +100,23 @@ public record UpdateLibraryRequest(
 
 public record SwitchLibraryTypeRequest(LibraryType Type);
 
-public record DirectoryEntryDto(string Name, string FullPath);
-public record BrowseFsResponse(string? CurrentPath, string? ParentPath, List<DirectoryEntryDto> Directories);
+public record DirectoryEntryDto(
+    string Name,
+    string FullPath,
+    int? VideoCount = null,
+    bool IsDrive = false,
+    long? FreeBytes = null,
+    long? TotalBytes = null);
+
+public record BrowseFsResponse(
+    string? CurrentPath,
+    string? ParentPath,
+    List<DirectoryEntryDto> Directories,
+    List<DirectoryEntryDto>? Shortcuts = null,
+    int CurrentVideoCount = 0,
+    List<string>? SampleVideos = null);
+
+public record CreateDirectoryRequest(string ParentPath, string Name, Guid? StorageNodeId = null);
 
 // Media
 public record SubtitleTrackDto(int Index, string Language, string Title, string Codec, bool IsExternal, string? ExternalPath);
@@ -207,6 +222,7 @@ public record HomeFeedDto(
     List<SeriesSummaryDto> RecentlyAddedSeries);
 
 public record UpdateProgressRequest(double PositionSeconds, double DurationSeconds, bool? IsCompleted, Guid? PreferredVersionId);
+public record CreateSeriesRequest(string Title, Guid? LibraryId = null, string? Overview = null);
 public record UpdateSeriesRequest(string Title, string? Overview = null);
 public record MergeSeriesRequest(Guid TargetSeriesId);
 public record UpdateMediaItemRequest(string? Title = null, Guid? SeriesId = null, string? NewSeriesTitle = null, int? SeasonNumber = null, int? EpisodeNumber = null);

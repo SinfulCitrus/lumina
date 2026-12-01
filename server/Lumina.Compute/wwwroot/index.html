@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23101322' stroke='%23818cf8' stroke-width='2'/%3E%3Cpath d='M23 17.5L48 32L23 46.5Z' fill='%236366f1'/%3E%3Cpath d='M45.5 11.5L47 16L51.5 17.5L47 19L45.5 23.5L44 19L39.5 17.5L44 16Z' fill='%23f0abfc'/%3E%3C/svg%3E" />
   <title>Lumina.Compute — GPU Compute Node</title>
   <style>
     :root { --bg:#0b0d12; --surface:#141822; --card:#1b2030; --border:rgba(255,255,255,0.09); --accent:#6366f1; --green:#10b981; --amber:#f59e0b; --text:#e2e8f0; --muted:#94a3b8; }
@@ -35,7 +36,18 @@
   <div class="wrap">
     <div class="header">
       <div class="brand">
-        <div class="logo">L</div>
+        <svg width="42" height="42" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+          <defs>
+            <linearGradient id="cbg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#171b2d"/><stop offset="100%" stop-color="#090b12"/></linearGradient>
+            <linearGradient id="crim" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.75"/><stop offset="50%" stop-color="#818cf8" stop-opacity="0.7"/><stop offset="100%" stop-color="#e879f9" stop-opacity="0.75"/></linearGradient>
+            <linearGradient id="cpr" x1="20" y1="16" x2="49" y2="47" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="52%" stop-color="#6366f1"/><stop offset="100%" stop-color="#d946ef"/></linearGradient>
+            <linearGradient id="csp" x1="39.5" y1="11.5" x2="51.5" y2="23.5" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fef08a"/><stop offset="100%" stop-color="#f0abfc"/></linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="30" fill="url(#cbg)" stroke="url(#crim)" stroke-width="2"/>
+          <path d="M23 18.5C23 16.9 24.8 16.0 26.1 16.8L47.4 30.3C48.7 31.1 48.7 32.9 47.4 33.7L26.1 47.2C24.8 48.0 23 47.1 23 45.5V18.5Z" fill="url(#cpr)"/>
+          <circle cx="32" cy="32" r="3.2" fill="#fff" fill-opacity="0.92"/>
+          <path d="M45.5 11.5L47.0 16.0L51.5 17.5L47.0 19.0L45.5 23.5L44.0 19.0L39.5 17.5L44.0 16.0L45.5 11.5Z" fill="url(#csp)"/>
+        </svg>
         <div>
           <div style="font-size:20px;font-weight:800;color:#fff;">Lumina.Compute <span id="nodeName" class="muted" style="font-weight:500;"></span></div>
           <div class="muted">Standalone LAN GPU Compute Node · Upscaling, HLS Transcoding & AI Classifier</div>
@@ -272,7 +284,12 @@
       }
     }
     load();
-    setInterval(load, 2500);
+    setInterval(() => {
+      if (!document.hidden && document.getElementById('lockOverlay')?.style.display !== 'flex') load();
+    }, 5000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && document.getElementById('lockOverlay')?.style.display !== 'flex') load();
+    });
   </script>
 </body>
 </html>

@@ -58,25 +58,59 @@ public class StorageAccessService(
 
     public async Task<BrowseFsResponse> BrowseDirectoryAsync(Guid? storageNodeId, string? path, CancellationToken ct = default)
     {
+        StorageBrowseResponseDto src;
         if (!storageNodeId.HasValue)
         {
-            var local = StorageMediaInspector.BrowseDirectory(path, allowedRoots: null);
-            return new BrowseFsResponse(
-                local.CurrentPath,
-                local.ParentPath,
-                local.Directories.Select(d => new DirectoryEntryDto(d.Name, d.FullPath)).ToList());
+            src = StorageMediaInspector.BrowseDirectory(path, allowedRoots: null);
+        }
+        else
+        {
+            var node = await RequireNodeAsync(storageNodeId.Value, ct);
+            var qs = string.IsNullOrWhiteSpace(path) ? string.Empty : $"?path={Uri.EscapeDataString(path)}";
+            using var req = CreateRequest(HttpMethod.Get, node, $"/api/v1/storage/browse{qs}");
+            using var resp = await http.SendAsync(req, ct);
+            resp.EnsureSuccessStatusCode();
+            src = (await resp.Content.ReadFromJsonAsync<StorageBrowseResponseDto>(ct))!;
         }
 
-        var node = await RequireNodeAsync(storageNodeId.Value, ct);
-        var qs = string.IsNullOrWhiteSpace(path) ? string.Empty : $"?path={Uri.EscapeDataString(path)}";
-        using var req = CreateRequest(HttpMethod.Get, node, $"/api/v1/storage/browse{qs}");
-        using var resp = await http.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
-        var remote = (await resp.Content.ReadFromJsonAsync<StorageBrowseResponseDto>(ct))!;
+        static DirectoryEntryDto MapEntry(StorageBrowseEntryDto d) =>
+            new(d.Name, d.FullPath, d.VideoCount, d.IsDrive, d.FreeBytes, d.TotalBytes);
+
         return new BrowseFsResponse(
-            remote.CurrentPath,
-            remote.ParentPath,
-            remote.Directories.Select(d => new DirectoryEntryDto(d.Name, d.FullPath)).ToList());
+            src.CurrentPath,
+            src.ParentPath,
+            src.Directories.Select(MapEntry).ToList(),
+            src.Shortcuts?.Select(MapEntry).ToList(),
+            src.CurrentVideoCount,
+            src.SampleVideos);
+    }
+
+    public async Task<DirectoryEntryDto> CreateDirectoryAsync(
+        Guid? storageNodeId,
+        string parentPath,
+        string name,
+        CancellationToken ct = default)
+    {
+        StorageBrowseEntryDto created;
+        if (!storageNodeId.HasValue)
+        {
+            created = StorageMediaInspector.CreateSubdirectory(parentPath, name, allowedRoots: null, managedOutputDir: null);
+        }
+        else
+        {
+            var node = await RequireNodeAsync(storageNodeId.Value, ct);
+            using var req = CreateRequest(HttpMethod.Post, node, "/api/v1/storage/mkdir");
+            req.Content = JsonContent.Create(new { parentPath, name });
+            using var resp = await http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = await resp.Content.ReadAsStringAsync(ct);
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? $"Failed ({resp.StatusCode})" : err);
+            }
+            created = (await resp.Content.ReadFromJsonAsync<StorageBrowseEntryDto>(ct))!;
+        }
+
+        return new DirectoryEntryDto(created.Name, created.FullPath, created.VideoCount, created.IsDrive, created.FreeBytes, created.TotalBytes);
     }
 
     public async Task<ProbeResult> ProbeAsync(Guid? storageNodeId, string filePath, FfprobeService localFfprobe, CancellationToken ct = default)

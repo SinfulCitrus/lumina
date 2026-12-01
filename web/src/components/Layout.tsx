@@ -11,19 +11,93 @@ import {
   Sparkles,
   Tv,
   Wifi,
+  WifiOff,
   X
 } from 'lucide-react';
 import { api } from '../api';
 import { CommandPalette } from './CommandPalette';
+import { LuminaLogo } from './LuminaLogo';
 import { ProfileModal } from './ProfileModal';
 import { UserAvatar } from './UserAvatar';
 import { useAuth } from '../context/AuthContext';
 import { useEvents } from '../context/EventsContext';
 import type { MediaItemSummaryDto, SeriesSummaryDto } from '../types';
 
+const UpscaleNavBadge: React.FC = React.memo(() => {
+  const { upscaleProgress } = useEvents();
+  const runningJob = Object.values(upscaleProgress).find((j) => j.status === 'Running');
+  if (!runningJob) return null;
+  return (
+    <span className="rounded-full bg-indigo-500/25 px-2 py-0.5 text-[10px] font-bold text-indigo-300">
+      {Math.round(runningJob.progressPercent)}%
+    </span>
+  );
+});
+
+const DownloadsNavBadge: React.FC = React.memo(() => {
+  const { downloadProgress } = useEvents();
+  const activeDownloads = Object.values(downloadProgress).filter(
+    (d) => d.status === 'Downloading' || d.status === 'ResolvingMetadata'
+  ).length;
+  if (activeDownloads <= 0) return null;
+  return (
+    <span className="rounded-full bg-emerald-500/25 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+      {activeDownloads}
+    </span>
+  );
+});
+
+const SidebarScanBanner: React.FC = React.memo(() => {
+  const { scanProgress } = useEvents();
+  if (!scanProgress) return null;
+  return (
+    <div className="mb-3 rounded-xl bg-indigo-500/10 border border-indigo-500/20 p-3 text-xs">
+      <div className="font-semibold text-indigo-300">Scanning {scanProgress.libraryName}</div>
+      <div className="mt-1 truncate text-slate-400">
+        {scanProgress.current}/{scanProgress.total} · {scanProgress.file}
+      </div>
+    </div>
+  );
+});
+
+const SidebarConnectionStatus: React.FC = React.memo(() => {
+  const { connected, offline } = useEvents();
+  return (
+    <div className="flex items-center gap-1 text-[10px] text-slate-400">
+      {offline ? (
+        <WifiOff className="h-3 w-3 text-red-400" />
+      ) : (
+        <Wifi className={`h-3 w-3 ${connected ? 'text-emerald-400' : 'text-slate-500'}`} />
+      )}
+      <span className={offline ? 'text-red-300 font-medium' : ''}>
+        {offline ? 'Offline' : connected ? 'Live' : 'Connecting'}
+      </span>
+    </div>
+  );
+});
+
+const OfflineTopBanner: React.FC = React.memo(() => {
+  const { offline } = useEvents();
+  if (!offline) return null;
+  return (
+    <div className="bg-red-500/15 border-b border-red-500/30 px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
+      <span className="flex items-center gap-2 font-medium">
+        <WifiOff className="h-3.5 w-3.5 text-red-400 shrink-0" />
+        Lumina Server is Offline — attempting to reconnect...
+      </span>
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        className="rounded-lg bg-red-500/25 hover:bg-red-500/35 px-2.5 py-1 text-[11px] font-semibold text-red-100"
+      >
+        Reload
+      </button>
+    </div>
+  );
+});
+
 export const Layout: React.FC = () => {
   const { user, logout } = useAuth();
-  const { connected, upscaleProgress, downloadProgress, scanProgress } = useEvents();
   const [search, setSearch] = useState('');
   const [liveSeries, setLiveSeries] = useState<SeriesSummaryDto[]>([]);
   const [liveItems, setLiveItems] = useState<MediaItemSummaryDto[]>([]);
@@ -59,9 +133,6 @@ export const Layout: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-
-  const runningJob = Object.values(upscaleProgress).find((j) => j.status === 'Running');
-  const activeDownloads = Object.values(downloadProgress).filter((d) => d.status === 'Downloading' || d.status === 'ResolvingMetadata').length;
 
   // Live debounced fuzzy search as you type
   useEffect(() => {
@@ -131,9 +202,7 @@ export const Layout: React.FC = () => {
       {/* Sidebar */}
       <aside className="hidden md:flex w-60 shrink-0 h-full flex-col border-r border-white/5 bg-surface/60 backdrop-blur-xl p-4 overflow-y-auto">
         <Link to="/" className="flex items-center gap-2.5 px-2 py-2 mb-6">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/30">
-            <Sparkles className="h-5 w-5 text-white" />
-          </div>
+          <LuminaLogo size={38} />
           <div>
             <div className="font-bold tracking-tight text-white leading-none">Lumina</div>
             <div className="text-[11px] text-slate-400 mt-0.5">AI Media Server</div>
@@ -156,21 +225,13 @@ export const Layout: React.FC = () => {
           <NavLink to="/upscale" className={navClass}>
             <Sparkles className="h-4 w-4" />
             <span className="flex-1">Upscale Studio</span>
-            {runningJob && (
-              <span className="rounded-full bg-indigo-500/25 px-2 py-0.5 text-[10px] font-bold text-indigo-300">
-                {Math.round(runningJob.progressPercent)}%
-              </span>
-            )}
+            <UpscaleNavBadge />
           </NavLink>
           {user?.isAdmin && (
             <NavLink to="/downloads" className={navClass}>
               <Download className="h-4 w-4" />
               <span className="flex-1">Downloads</span>
-              {activeDownloads > 0 && (
-                <span className="rounded-full bg-emerald-500/25 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                  {activeDownloads}
-                </span>
-              )}
+              <DownloadsNavBadge />
             </NavLink>
           )}
           <NavLink to="/settings" className={navClass}>
@@ -178,14 +239,7 @@ export const Layout: React.FC = () => {
           </NavLink>
         </nav>
 
-        {scanProgress && (
-          <div className="mb-3 rounded-xl bg-indigo-500/10 border border-indigo-500/20 p-3 text-xs">
-            <div className="font-semibold text-indigo-300">Scanning {scanProgress.libraryName}</div>
-            <div className="mt-1 truncate text-slate-400">
-              {scanProgress.current}/{scanProgress.total} · {scanProgress.file}
-            </div>
-          </div>
-        )}
+        <SidebarScanBanner />
 
         <div className="mt-auto pt-3 border-t border-white/5 flex items-center justify-between gap-1">
           <button
@@ -197,10 +251,7 @@ export const Layout: React.FC = () => {
             <UserAvatar displayName={user?.displayName} avatarColor={user?.avatarColor} sizeClass="h-8 w-8" textClass="text-sm" />
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-white">{user?.displayName}</div>
-              <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                <Wifi className={`h-3 w-3 ${connected ? 'text-emerald-400' : 'text-slate-500'}`} />
-                {connected ? 'Live' : 'Offline'}
-              </div>
+              <SidebarConnectionStatus />
             </div>
           </button>
           <button
@@ -338,6 +389,7 @@ export const Layout: React.FC = () => {
         </header>
 
         <main className="flex-1 overflow-y-auto">
+          <OfflineTopBanner />
           <Outlet />
         </main>
       </div>

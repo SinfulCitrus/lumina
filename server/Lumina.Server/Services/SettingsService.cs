@@ -16,8 +16,8 @@ public class SettingsService
     private readonly IConfiguration _config;
     private readonly ILogger<SettingsService> _logger;
 
+    private SettingsDto? _cachedSettings;
     private ToolStatusDto? _cachedToolStatus;
-    private DateTime _toolStatusCachedAt = DateTime.MinValue;
     private readonly SemaphoreSlim _toolProbeLock = new(1, 1);
 
     public string AppRootDir { get; }
@@ -106,9 +106,12 @@ public class SettingsService
 
     public async Task<SettingsDto> GetSettingsAsync()
     {
+        if (_cachedSettings is not null)
+            return _cachedSettings;
+
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LuminaDbContext>();
-        var map = await db.AppSettings.ToDictionaryAsync(s => s.Key, s => s.Value);
+        var map = await db.AppSettings.AsNoTracking().ToDictionaryAsync(s => s.Key, s => s.Value);
 
         string Get(string k, string fallback) =>
             map.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
@@ -127,7 +130,7 @@ public class SettingsService
             ? bool.TryParse(slmFlag, out var b) && b
             : slmEnabledDefault;
 
-        return new SettingsDto(
+        _cachedSettings = new SettingsDto(
             ServerName: Get("ServerName", $"{Environment.MachineName} Lumina"),
             ManagedOutputDir: Get("ManagedOutputDir", DefaultManagedOutputDir),
             FfmpegPath: Get("FfmpegPath", defaultFfmpeg),
@@ -142,6 +145,7 @@ public class SettingsService
             SlmEndpointUrl: map.TryGetValue("SlmEndpointUrl", out var ep) ? ep : string.Empty,
             SlmModelName: Get("SlmModelName", "qwen2.5:3b")
         );
+        return _cachedSettings;
     }
 
     private string? ResolveFirstGgufModel()
@@ -191,7 +195,11 @@ public class SettingsService
         return await GetSettingsAsync();
     }
 
-    public void InvalidateToolCache() => _toolStatusCachedAt = DateTime.MinValue;
+    public void InvalidateToolCache()
+    {
+        _cachedSettings = null;
+        _cachedToolStatus = null;
+    }
 
     private string? ResolveBundledTool(string folder, string exeName)
     {
@@ -201,13 +209,13 @@ public class SettingsService
 
     public async Task<ToolStatusDto> GetToolStatusAsync(bool forceRefresh = false)
     {
-        if (!forceRefresh && _cachedToolStatus != null && (DateTime.UtcNow - _toolStatusCachedAt) < TimeSpan.FromMinutes(2))
+        if (!forceRefresh && _cachedToolStatus != null)
             return _cachedToolStatus;
 
         await _toolProbeLock.WaitAsync();
         try
         {
-            if (!forceRefresh && _cachedToolStatus != null && (DateTime.UtcNow - _toolStatusCachedAt) < TimeSpan.FromMinutes(2))
+            if (!forceRefresh && _cachedToolStatus != null)
                 return _cachedToolStatus;
 
             var settings = await GetSettingsAsync();
@@ -268,7 +276,6 @@ public class SettingsService
                 SlmAvailable: slmAvailable,
                 SlmStatusLabel: slmLabel
             );
-            _toolStatusCachedAt = DateTime.UtcNow;
             return _cachedToolStatus;
         }
         finally

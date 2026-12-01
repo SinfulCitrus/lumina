@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23101322' stroke='%2338bdf8' stroke-width='2'/%3E%3Cpath d='M22 17L44 29.5L22 42Z' fill='%230ea5e9'/%3E%3Crect x='19' y='43.5' width='26' height='6' rx='3' fill='%2310b981'/%3E%3C/svg%3E" />
   <title>Lumina.Storage — LAN Media Storage Node</title>
   <style>
     :root { --bg:#0b0d12; --surface:#141822; --card:#1b2030; --border:rgba(255,255,255,0.09); --accent:#6366f1; --green:#10b981; --amber:#f59e0b; --red:#ef4444; --text:#e2e8f0; --muted:#94a3b8; }
@@ -37,7 +38,18 @@
   <div class="wrap">
     <div class="header">
       <div class="brand">
-        <div class="logo">S</div>
+        <svg width="42" height="42" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+          <defs>
+            <linearGradient id="sbg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#171b2d"/><stop offset="100%" stop-color="#090b12"/></linearGradient>
+            <linearGradient id="srim" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.75"/><stop offset="50%" stop-color="#6366f1" stop-opacity="0.7"/><stop offset="100%" stop-color="#10b981" stop-opacity="0.75"/></linearGradient>
+            <linearGradient id="spr" x1="18" y1="12" x2="48" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#6366f1"/></linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="30" fill="url(#sbg)" stroke="url(#srim)" stroke-width="2"/>
+          <path d="M22 16C22 14.6 23.6 13.7 24.8 14.5L44 26.2C45.2 26.9 45.2 28.6 44 29.3L24.8 41C23.6 41.8 22 40.9 22 39.5V16Z" fill="url(#spr)"/>
+          <circle cx="30" cy="27.8" r="2.9" fill="#fff" fill-opacity="0.9"/>
+          <rect x="19" y="43.5" width="26" height="6" rx="3" fill="#10b981" fill-opacity="0.9"/>
+          <circle cx="40.5" cy="46.5" r="1.4" fill="#090b12"/>
+        </svg>
         <div>
           <div style="font-size:20px;font-weight:800;color:#fff;">Lumina.Storage <span id="nodeName" class="muted" style="font-weight:500;"></span></div>
           <div class="muted">Standalone LAN Storage Node · Local File Watch, Metadata Probing & Signed Streaming</div>
@@ -74,7 +86,10 @@
         <div class="row"><label>Node Name</label><input id="inName" style="width:220px;" /></div>
         <div style="margin-top:12px;">
           <label class="muted" style="display:block;margin-bottom:4px;">Managed Upscaled Output Folder (written by Compute/Server jobs)</label>
-          <input id="inOutDir" class="mono" style="width:100%;" />
+          <div style="display:flex;gap:8px;">
+            <input id="inOutDir" class="mono" style="flex:1;" />
+            <button type="button" class="sec" onclick="startBrowse('output')">Browse</button>
+          </div>
         </div>
         <div id="cfgMsg" class="muted" style="margin-top:8px;"></div>
       </div>
@@ -90,7 +105,7 @@
         </div>
         <div style="display:flex;gap:8px;margin-bottom:10px;">
           <input id="rPath" class="mono" style="flex:1;" placeholder="Folder path (e.g., D:\Movies)" />
-          <button class="sec" onclick="openBrowse()">Browse</button>
+          <button type="button" class="sec" onclick="startBrowse('root')">Browse</button>
           <button onclick="addRoot()">Share Folder</button>
         </div>
         <div id="rootsList" class="muted">No shared folders configured yet.</div>
@@ -103,13 +118,28 @@
     </div>
   </div>
 
-  <div id="browseModal" class="modal-bg">
-    <div class="modal">
-      <h2><span>Select Folder on This Machine</span><button class="sec" onclick="closeBrowse()">Close</button></h2>
-      <div id="browseCur" class="mono muted" style="margin-bottom:8px;">Drives</div>
-      <div id="browseItems" style="max-height:280px;overflow:auto;"></div>
+  <div id="browseModal" class="modal-bg" onclick="if (event.target === this) closeBrowse()">
+    <div class="modal" style="max-width:620px;" onclick="event.stopPropagation()">
+      <h2><span id="browseTitle">Select Folder on This Machine</span><button class="sec" onclick="closeBrowse()">Close</button></h2>
+      <div id="browseShortcuts" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+      <form onsubmit="jumpBrowsePath(event)" style="display:flex;gap:8px;margin-bottom:8px;">
+        <input id="browsePathInput" class="mono" style="flex:1;" placeholder="Type or paste a path (e.g., D:\Movies)..." />
+        <button type="submit" class="sec">Go</button>
+      </form>
+      <div id="browseCrumbs" class="muted" style="margin-bottom:8px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;"></div>
+      <div style="display:flex;gap:8px;margin-bottom:8px;">
+        <input id="browseFilter" oninput="renderBrowseList()" style="flex:1;" placeholder="Filter folders..." />
+        <button id="newFolderBtn" type="button" class="sec" style="display:none;" onclick="toggleNewFolder()">+ New Folder</button>
+      </div>
+      <form id="newFolderForm" onsubmit="createNewSubfolder(event)" style="display:none;gap:8px;margin-bottom:8px;">
+        <input id="newFolderInput" style="flex:1;" placeholder="New subfolder name..." required />
+        <button type="submit">Create & Open</button>
+      </form>
+      <div id="browseErr" style="display:none;color:#fca5a5;font-size:12px;margin-bottom:8px;"></div>
+      <div id="browseItems" style="max-height:270px;overflow:auto;"></div>
+      <div id="browsePreview" class="muted" style="margin-top:8px;display:none;"></div>
       <div class="row" style="margin-top:12px;justify-content:flex-end;">
-        <button id="browsePickBtn" style="display:none;" onclick="pickCurrentBrowse()">Use This Folder</button>
+        <button id="browsePickBtn" style="display:none;" onclick="pickBrowsePath(browseState.currentPath)">Use Current Folder</button>
       </div>
     </div>
   </div>
@@ -285,32 +315,153 @@
       load();
     }
 
-    async function openBrowse(path) {
+    let browseTarget = 'root';
+
+    function escAttr(s) {
+      return (s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+    function escHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function startBrowse(target) {
+      browseTarget = target || 'root';
+      document.getElementById('browseTitle').textContent = browseTarget === 'output'
+        ? 'Select Managed Upscaled Output Folder'
+        : 'Select Folder to Share';
+      const initial = browseTarget === 'output'
+        ? document.getElementById('inOutDir').value.trim()
+        : document.getElementById('rPath').value.trim();
+      openBrowse(initial || undefined, true);
+    }
+
+    async function openBrowse(path, fallbackToRoot = false) {
       document.getElementById('browseModal').style.display = 'flex';
+      document.getElementById('browseFilter').value = '';
+      document.getElementById('browseErr').style.display = 'none';
+      document.getElementById('newFolderForm').style.display = 'none';
       const qs = path ? `?path=${encodeURIComponent(path)}` : '';
       const r = await apiFetch(`/api/v1/dashboard/browse-fs${qs}`);
-      if (!r.ok) return;
+      if (!r.ok) {
+        if (fallbackToRoot && path) return openBrowse(undefined, false);
+        const err = await r.json().catch(() => ({}));
+        const errEl = document.getElementById('browseErr');
+        errEl.textContent = err.error || 'Directory not found.';
+        errEl.style.display = 'block';
+        return;
+      }
       browseState = await r.json();
-      document.getElementById('browseCur').textContent = browseState.currentPath || 'Drives';
+      document.getElementById('browsePathInput').value = browseState.currentPath || '';
       document.getElementById('browsePickBtn').style.display = browseState.currentPath ? 'inline-block' : 'none';
+      document.getElementById('newFolderBtn').style.display = browseState.currentPath ? 'inline-block' : 'none';
 
+      // Shortcuts
+      let scHtml = `<button type="button" class="sec" style="padding:4px 10px;font-size:11px;" onclick="openBrowse()">Drives</button>`;
+      for (const sc of browseState.shortcuts || []) {
+        scHtml += `<button type="button" class="sec" style="padding:4px 10px;font-size:11px;" onclick="openBrowse('${escAttr(sc.fullPath)}')">${escHtml(sc.name)}</button>`;
+      }
+      document.getElementById('browseShortcuts').innerHTML = scHtml;
+
+      // Breadcrumbs
+      if (browseState.currentPath) {
+        const clean = browseState.currentPath.replace(/[/\\]+$/, '');
+        const sep = browseState.currentPath.includes('\\') ? '\\' : '/';
+        const parts = clean.split(/[/\\]+/).filter(Boolean);
+        let acc = '';
+        let cbHtml = `<a href="#" onclick="openBrowse();return false;" style="color:#93c5fd;">Drives</a>`;
+        parts.forEach((p, idx) => {
+          if (idx === 0) acc = /^[a-zA-Z]:$/.test(p) ? `${p}\\` : (browseState.currentPath.startsWith('/') ? `/${p}` : p);
+          else acc = acc.endsWith('\\') || acc.endsWith('/') ? `${acc}${p}` : `${acc}${sep}${p}`;
+          cbHtml += ` <span>/</span> <a href="#" onclick="openBrowse('${escAttr(acc)}');return false;" style="color:${idx === parts.length - 1 ? '#fff' : '#93c5fd'};">${escHtml(p)}</a>`;
+        });
+        document.getElementById('browseCrumbs').innerHTML = cbHtml;
+      } else {
+        document.getElementById('browseCrumbs').textContent = 'Select a drive or quick shortcut';
+      }
+
+      // Preview
+      const prevEl = document.getElementById('browsePreview');
+      if (browseState.currentPath && browseTarget === 'root') {
+        const vc = browseState.currentVideoCount || 0;
+        const samples = (browseState.sampleVideos || []).slice(0, 3).map(escHtml).join(', ');
+        prevEl.textContent = vc > 0 ? `${vc} video(s) here${samples ? ` (${samples})` : ''}` : 'No direct video files (subfolders are scanned)';
+        prevEl.style.display = 'block';
+      } else {
+        prevEl.style.display = 'none';
+      }
+
+      renderBrowseList();
+    }
+
+    function renderBrowseList() {
+      if (!browseState) return;
+      const q = document.getElementById('browseFilter').value.trim().toLowerCase();
       let html = '';
       if (browseState.currentPath) {
-        html += `<div class="item" style="cursor:pointer;" onclick="openBrowse('${(browseState.parentPath || '').replace(/\\/g, '\\\\')}')">.. (Up)</div>`;
+        html += `<div class="item" style="cursor:pointer;" onclick="openBrowse('${escAttr(browseState.parentPath || '')}')">.. (Up one level)</div>`;
       }
-      for (const d of browseState.directories || []) {
-        const escaped = d.fullPath.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-        html += `<div class="item" style="cursor:pointer;" onclick="openBrowse('${escaped}')">${d.name}</div>`;
+      const dirs = (browseState.directories || []).filter(d => !q || d.name.toLowerCase().includes(q));
+      if (dirs.length === 0) {
+        html += `<div class="muted" style="padding:12px;text-align:center;">No matching subfolders.</div>`;
+      } else {
+        for (const d of dirs) {
+          const escaped = escAttr(d.fullPath);
+          const cap = d.freeBytes != null && d.totalBytes ? ` · ${fmtBytes(d.freeBytes)} free / ${fmtBytes(d.totalBytes)}` : '';
+          const vbadge = d.videoCount > 0 ? ` <span class="pill ok">${d.videoCount} videos</span>` : '';
+          html += `<div class="item" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="flex:1;cursor:pointer;min-width:0;" onclick="openBrowse('${escaped}')">
+              <strong>${escHtml(d.name)}</strong>${vbadge}<span class="muted">${escHtml(cap)}</span>
+            </div>
+            ${!d.isDrive ? `<button type="button" class="sec" style="padding:4px 10px;font-size:11px;" onclick="pickBrowsePath('${escaped}')">Select</button>` : ''}
+          </div>`;
+        }
       }
       document.getElementById('browseItems').innerHTML = html;
     }
 
-    function pickCurrentBrowse() {
-      if (browseState?.currentPath) {
-        document.getElementById('rPath').value = browseState.currentPath;
-        if (!document.getElementById('rName').value.trim()) {
-          const parts = browseState.currentPath.split(/[\\/]/).filter(Boolean);
-          document.getElementById('rName').value = parts[parts.length - 1] || 'Media';
+    function jumpBrowsePath(e) {
+      e.preventDefault();
+      openBrowse(document.getElementById('browsePathInput').value.trim() || undefined, false);
+    }
+
+    function toggleNewFolder() {
+      const f = document.getElementById('newFolderForm');
+      f.style.display = f.style.display === 'none' ? 'flex' : 'none';
+      document.getElementById('newFolderInput').value = '';
+      if (f.style.display === 'flex') document.getElementById('newFolderInput').focus();
+    }
+
+    async function createNewSubfolder(e) {
+      e.preventDefault();
+      if (!browseState?.currentPath) return;
+      const name = document.getElementById('newFolderInput').value.trim();
+      if (!name) return;
+      const r = await apiFetch('/api/v1/dashboard/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentPath: browseState.currentPath, name })
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        const errEl = document.getElementById('browseErr');
+        errEl.textContent = err.error || 'Could not create folder.';
+        errEl.style.display = 'block';
+        return;
+      }
+      const created = await r.json();
+      openBrowse(created.fullPath, false);
+    }
+
+    function pickBrowsePath(chosenPath) {
+      if (chosenPath) {
+        if (browseTarget === 'output') {
+          document.getElementById('inOutDir').value = chosenPath;
+        } else {
+          document.getElementById('rPath').value = chosenPath;
+          if (!document.getElementById('rName').value.trim()) {
+            const parts = chosenPath.split(/[\\/]/).filter(Boolean);
+            document.getElementById('rName').value = parts[parts.length - 1] || 'Media';
+          }
         }
       }
       closeBrowse();
@@ -320,8 +471,18 @@
       document.getElementById('browseModal').style.display = 'none';
     }
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.getElementById('browseModal').style.display === 'flex')
+        closeBrowse();
+    });
+
     load();
-    setInterval(load, 4000);
+    setInterval(() => {
+      if (!document.hidden && document.getElementById('lockOverlay')?.style.display !== 'flex') load();
+    }, 8000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && document.getElementById('lockOverlay')?.style.display !== 'flex') load();
+    });
   </script>
 </body>
 </html>

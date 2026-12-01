@@ -4,7 +4,7 @@ import { Film, GitMerge, MoreVertical, Pencil, Play, Sparkles, Trash2 } from 'lu
 import { formatDuration } from '../api';
 import type { MediaItemSummaryDto, SeriesSummaryDto } from '../types';
 
-export const MediaCard: React.FC<{ item: MediaItemSummaryDto; directPlay?: boolean }> = ({ item, directPlay = false }) => {
+export const MediaCard: React.FC<{ item: MediaItemSummaryDto; directPlay?: boolean }> = React.memo(({ item, directPlay = false }) => {
   const pct =
     item.progress && item.progress.durationSeconds > 0
       ? Math.min(100, (item.progress.positionSeconds / item.progress.durationSeconds) * 100)
@@ -13,7 +13,8 @@ export const MediaCard: React.FC<{ item: MediaItemSummaryDto; directPlay?: boole
   return (
     <Link
       to={directPlay ? `/play/${item.id}` : `/item/${item.id}`}
-      className="group relative flex flex-col rounded-xl bg-card/60 border border-white/5 overflow-hidden transition-all duration-200 hover:scale-[1.03] hover:border-indigo-400/50 hover:shadow-xl hover:shadow-indigo-950/50"
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '200px 340px' }}
+      className="lumina-card-hover group relative flex flex-col rounded-xl bg-card/60 border border-white/5 overflow-hidden transition-all duration-200 hover:scale-[1.03] hover:border-indigo-400/50 hover:shadow-xl hover:shadow-indigo-950/50"
     >
       <div className="relative aspect-[2/3] w-full bg-surface overflow-hidden">
         {item.posterUrl ? (
@@ -21,7 +22,8 @@ export const MediaCard: React.FC<{ item: MediaItemSummaryDto; directPlay?: boole
             src={item.posterUrl}
             alt={item.title}
             loading="lazy"
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+            decoding="async"
+            className="lumina-card-hover h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center text-slate-600">
@@ -74,7 +76,7 @@ export const MediaCard: React.FC<{ item: MediaItemSummaryDto; directPlay?: boole
       </div>
     </Link>
   );
-};
+});
 
 interface SeriesCardProps {
   series: SeriesSummaryDto;
@@ -83,7 +85,7 @@ interface SeriesCardProps {
   onDelete?: (series: SeriesSummaryDto) => void;
 }
 
-export const SeriesCard: React.FC<SeriesCardProps> = ({ series, onRename, onMerge, onDelete }) => {
+export const SeriesCard: React.FC<SeriesCardProps> = React.memo(({ series, onRename, onMerge, onDelete }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const hasActions = Boolean(onRename || onMerge || onDelete);
@@ -98,14 +100,18 @@ export const SeriesCard: React.FC<SeriesCardProps> = ({ series, onRename, onMerg
   }, [menuOpen]);
 
   return (
-    <div className="group relative flex flex-col rounded-xl bg-card/60 border border-white/5 transition-all duration-200 hover:border-indigo-400/50 hover:shadow-xl hover:shadow-indigo-950/50">
-      <Link to={`/series/${series.id}`} className="relative aspect-[2/3] w-full bg-surface overflow-hidden rounded-t-xl block">
+    <div
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '200px 340px' }}
+      className="group relative flex flex-col rounded-xl bg-card/60 border border-white/5 transition-all duration-200 hover:border-indigo-400/50 hover:shadow-xl hover:shadow-indigo-950/50"
+    >
+      <Link to={`/series/${series.id}`} className="lumina-card-hover relative aspect-[2/3] w-full bg-surface overflow-hidden rounded-t-xl block">
         {series.posterUrl ? (
           <img
             src={series.posterUrl}
             alt={series.title}
             loading="lazy"
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+            decoding="async"
+            className="lumina-card-hover h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center text-slate-600">
@@ -190,4 +196,4 @@ export const SeriesCard: React.FC<SeriesCardProps> = ({ series, onRename, onMerg
       </div>
     </div>
   );
-};
+});

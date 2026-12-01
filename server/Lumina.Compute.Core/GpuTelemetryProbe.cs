@@ -2,9 +2,17 @@ using System.Globalization;
 
 namespace Lumina.Compute.Core;
 
+public record StaticToolsProbeResult(
+    bool FfmpegAvailable,
+    bool FfprobeAvailable,
+    bool NvencAvailable,
+    bool RealEsrganAvailable,
+    bool SlmAvailable,
+    List<string> AvailableModels);
+
 public static class GpuTelemetryProbe
 {
-    public static async Task<GpuTelemetryDto> ProbeAsync(
+    public static async Task<StaticToolsProbeResult> ProbeStaticToolsAsync(
         ComputeToolsConfig tools,
         CancellationToken ct = default)
     {
@@ -43,6 +51,19 @@ public static class GpuTelemetryProbe
         }
 
         var slmOk = File.Exists(tools.SlmServerPath) && File.Exists(tools.SlmModelPath);
+        return new StaticToolsProbeResult(
+            FfmpegAvailable: ffmpegOk,
+            FfprobeAvailable: ffprobeOk,
+            NvencAvailable: nvencOk,
+            RealEsrganAvailable: esrganOk && models.Count > 0,
+            SlmAvailable: slmOk,
+            AvailableModels: models);
+    }
+
+    public static async Task<GpuTelemetryDto> ProbeDynamicAsync(
+        StaticToolsProbeResult staticTools,
+        CancellationToken ct = default)
+    {
         var (gpuName, utilPct, vramUsed, vramTotal, tempC) = await ProbeNvidiaSmiAsync(ct);
 
         return new GpuTelemetryDto(
@@ -51,12 +72,20 @@ public static class GpuTelemetryProbe
             VramUsedMb: vramUsed,
             VramTotalMb: vramTotal,
             TemperatureC: tempC,
-            NvencAvailable: nvencOk,
-            FfmpegAvailable: ffmpegOk,
-            FfprobeAvailable: ffprobeOk,
-            RealEsrganAvailable: esrganOk && models.Count > 0,
-            SlmAvailable: slmOk,
-            AvailableModels: models);
+            NvencAvailable: staticTools.NvencAvailable,
+            FfmpegAvailable: staticTools.FfmpegAvailable,
+            FfprobeAvailable: staticTools.FfprobeAvailable,
+            RealEsrganAvailable: staticTools.RealEsrganAvailable,
+            SlmAvailable: staticTools.SlmAvailable,
+            AvailableModels: staticTools.AvailableModels);
+    }
+
+    public static async Task<GpuTelemetryDto> ProbeAsync(
+        ComputeToolsConfig tools,
+        CancellationToken ct = default)
+    {
+        var staticTools = await ProbeStaticToolsAsync(tools, ct);
+        return await ProbeDynamicAsync(staticTools, ct);
     }
 
     public static async Task<(string? Name, int? UtilPct, int? VramUsedMb, int? VramTotalMb, int? TempC)> ProbeNvidiaSmiAsync(

@@ -79,8 +79,22 @@ public class UpscaleController(
             return NotFound(new { error = "Source media file not found." });
 
         var cfg = await settings.GetSettingsAsync();
+        var previewsRoot = Path.Combine(settings.DataDir, "previews");
+        if (Directory.Exists(previewsRoot))
+        {
+            var staleCutoff = DateTime.UtcNow.AddHours(-2);
+            foreach (var dir in Directory.GetDirectories(previewsRoot))
+            {
+                try
+                {
+                    if (Directory.GetCreationTimeUtc(dir) < staleCutoff)
+                        Directory.Delete(dir, recursive: true);
+                }
+                catch { }
+            }
+        }
         var previewId = Guid.NewGuid().ToString("N")[..12];
-        var previewDir = Path.Combine(settings.DataDir, "previews", previewId);
+        var previewDir = Path.Combine(previewsRoot, previewId);
         Directory.CreateDirectory(previewDir);
 
         var dur = Math.Clamp(req.DurationSeconds, 1.5, 6);

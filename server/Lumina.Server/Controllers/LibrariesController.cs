@@ -15,6 +15,7 @@ namespace Lumina.Server.Controllers;
 public class LibrariesController(
     LuminaDbContext db,
     LibraryScannerService scanner,
+    LibraryWatcherService libraryWatcher,
     StorageNodeRegistry storageRegistry,
     StorageAccessService storageAccess) : ControllerBase
 {
@@ -81,6 +82,7 @@ public class LibrariesController(
 
         db.Libraries.Add(lib);
         await db.SaveChangesAsync(ct);
+        libraryWatcher.NotifyLibrariesChanged();
         await scanner.StartScanInBackground(lib.Id);
 
         return Ok(new LibraryDto(
@@ -123,6 +125,7 @@ public class LibrariesController(
         if (req.AutoUpscaleMaxSourceHeight.HasValue) lib.AutoUpscaleMaxSourceHeight = req.AutoUpscaleMaxSourceHeight.Value;
 
         await db.SaveChangesAsync(ct);
+        libraryWatcher.NotifyLibrariesChanged();
         return Ok(new LibraryDto(
             lib.Id, lib.Name, lib.Path, lib.Type,
             lib.AutoUpscaleEnabled, lib.DefaultUpscalePreset, lib.AutoUpscaleMaxSourceHeight,
@@ -138,6 +141,7 @@ public class LibrariesController(
         if (lib is null) return NotFound();
         db.Libraries.Remove(lib);
         await db.SaveChangesAsync();
+        libraryWatcher.NotifyLibrariesChanged();
         return NoContent();
     }
 
@@ -197,6 +201,22 @@ public class LibrariesController(
         try
         {
             return Ok(await storageAccess.BrowseDirectoryAsync(storageNodeId, path, ct));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    [Authorize(Roles = "Admin")]
+    [HttpPost("mkdir")]
+    public async Task<ActionResult<DirectoryEntryDto>> CreateDirectory(
+        [FromBody] CreateDirectoryRequest req,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            return Ok(await storageAccess.CreateDirectoryAsync(req.StorageNodeId, req.ParentPath, req.Name, ct));
         }
         catch (Exception ex)
         {

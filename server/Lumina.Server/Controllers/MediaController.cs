@@ -134,6 +134,7 @@ public class MediaController(
     {
         var userId = GetUserId();
         var query = db.MediaItems
+            .AsNoTracking()
             .Include(m => m.Library).Include(m => m.Series).Include(m => m.Versions)
             .AsQueryable();
 
@@ -203,7 +204,7 @@ public class MediaController(
     [HttpGet("series")]
     public async Task<ActionResult<List<SeriesSummaryDto>>> GetSeries([FromQuery] Guid? libraryId = null, [FromQuery] string? search = null)
     {
-        var query = db.Series.Include(s => s.Episodes).ThenInclude(e => e.Versions).AsQueryable();
+        var query = db.Series.AsNoTracking().Include(s => s.Episodes).ThenInclude(e => e.Versions).AsQueryable();
         if (libraryId.HasValue) query = query.Where(s => s.LibraryId == libraryId.Value);
 
         var list = await query.ToListAsync();
@@ -261,6 +262,46 @@ public class MediaController(
             series.PosterPath is not null ? $"/api/v1/media/images/series/{series.Id}/poster" : null,
             series.BackdropPath is not null ? $"/api/v1/media/images/series/{series.Id}/backdrop" : null,
             genres, seasons));
+    }
+
+    [Authorize(Roles = "Admin")]
+    [HttpPost("series")]
+    public async Task<ActionResult<SeriesSummaryDto>> CreateSeries([FromBody] CreateSeriesRequest req)
+    {
+        if (string.IsNullOrWhiteSpace(req.Title))
+            return BadRequest(new { error = "Group name is required." });
+
+        var title = req.Title.Trim();
+        Library? library;
+        if (req.LibraryId.HasValue)
+        {
+            library = await db.Libraries.FindAsync(req.LibraryId.Value);
+            if (library is null)
+                return BadRequest(new { error = "Selected library was not found." });
+        }
+        else
+        {
+            library = await db.Libraries.FirstOrDefaultAsync(l => l.Type == LibraryType.TvShows)
+                ?? await db.Libraries.FirstOrDefaultAsync();
+            if (library is null)
+                return BadRequest(new { error = "Add a TV Shows library folder first before creating a group." });
+        }
+
+        var normalized = title.ToLowerInvariant();
+        var exists = await db.Series.AnyAsync(s => s.LibraryId == library.Id && s.Title.ToLower() == normalized);
+        if (exists)
+            return Conflict(new { error = $"A group named \"{title}\" already exists." });
+
+        var series = new Series
+        {
+            LibraryId = library.Id,
+            Title = title,
+            Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim()
+        };
+
+        db.Series.Add(series);
+        await db.SaveChangesAsync();
+        return Ok(series.ToSummary());
     }
 
     [Authorize(Roles = "Admin")]
@@ -469,12 +510,14 @@ public class MediaController(
     {
         string? path = kind.ToLowerInvariant() switch
         {
-            "item" => await db.MediaItems.FindAsync(id) is { } item
-                ? (slot == "backdrop" ? item.BackdropPath ?? item.PosterPath : item.PosterPath)
-                : null,
-            "series" => await db.Series.FindAsync(id) is { } series
-                ? (slot == "backdrop" ? series.BackdropPath ?? series.PosterPath : series.PosterPath)
-                : null,
+            "item" => await db.MediaItems.AsNoTracking()
+                .Where(m => m.Id == id)
+                .Select(m => slot == "backdrop" ? m.BackdropPath ?? m.PosterPath : m.PosterPath)
+                .FirstOrDefaultAsync(),
+            "series" => await db.Series.AsNoTracking()
+                .Where(s => s.Id == id)
+                .Select(s => slot == "backdrop" ? s.BackdropPath ?? s.PosterPath : s.PosterPath)
+                .FirstOrDefaultAsync(),
             _ => null
         };
 
@@ -493,11 +536,13 @@ public class MediaController(
     {
         var userId = GetUserId();
         var completedIds = await db.WatchProgresses
+            .AsNoTracking()
             .Where(w => w.UserId == userId && w.IsCompleted)
             .Select(w => w.MediaItemId)
             .ToHashSetAsync();
 
         var candidates = await db.MediaItems
+            .AsNoTracking()
             .Include(m => m.Library).Include(m => m.Series).Include(m => m.Versions)
             .ToListAsync();
 
@@ -523,6 +568,23 @@ public class MediaController(
         return File(bytes, "image/jpeg");
     }
 
+    private async Task TryDeleteUnreferencedImageAsync(string? oldPath)
+    {
+        if (string.IsNullOrWhiteSpace(oldPath)) return;
+        try
+        {
+            var fullImagesDir = Path.GetFullPath(settings.ImagesDir);
+            var fullOld = Path.GetFullPath(oldPath);
+            if (!fullOld.StartsWith(fullImagesDir, StringComparison.OrdinalIgnoreCase)) return;
+
+            var stillUsed = await db.MediaItems.AnyAsync(m => m.PosterPath == oldPath || m.BackdropPath == oldPath) ||
+                            await db.Series.AnyAsync(s => s.PosterPath == oldPath || s.BackdropPath == oldPath);
+            if (!stillUsed && System.IO.File.Exists(fullOld))
+                System.IO.File.Delete(fullOld);
+        }
+        catch { }
+    }
+
     /// <summary>
     /// Sets a video's poster & backdrop from a chosen frame timestamp (and optionally updates its Series cover too).
     /// </summary>
@@ -540,6 +602,8 @@ public class MediaController(
         Directory.CreateDirectory(settings.ImagesDir);
         await System.IO.File.WriteAllBytesAsync(dest, bytes, ct);
 
+        var prevItemPoster = item.PosterPath;
+        var prevSeriesPoster = req.ApplyToSeries ? item.Series?.PosterPath : null;
         item.PosterPath = dest;
         item.BackdropPath = dest;
         if (req.ApplyToSeries && item.Series is not null)
@@ -548,6 +612,9 @@ public class MediaController(
             item.Series.BackdropPath = dest;
         }
         await db.SaveChangesAsync(ct);
+        await TryDeleteUnreferencedImageAsync(prevItemPoster);
+        if (prevSeriesPoster != prevItemPoster)
+            await TryDeleteUnreferencedImageAsync(prevSeriesPoster);
         return Ok(new { posterUrl = $"/api/v1/media/images/item/{item.Id}/poster?v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}" });
     }
 
@@ -568,9 +635,11 @@ public class MediaController(
         await using (var fs = System.IO.File.Create(dest))
             await file.CopyToAsync(fs, ct);
 
+        var prevPoster = series.PosterPath;
         series.PosterPath = dest;
         series.BackdropPath = dest;
         await db.SaveChangesAsync(ct);
+        await TryDeleteUnreferencedImageAsync(prevPoster);
         return Ok(new { posterUrl = $"/api/v1/media/images/series/{series.Id}/poster?v={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}" });
     }
 

@@ -14,7 +14,7 @@ public class DashboardController(NodeConfigService config, ComputeJobRunner runn
     public async Task<IActionResult> GetState(CancellationToken ct)
     {
         var cfg = config.GetConfigSnapshot();
-        var gpu = await config.GetGpuTelemetryAsync(forceRefresh: true, ct);
+        var gpu = await config.GetGpuTelemetryAsync(forceRefresh: false, ct);
         var (_, gamingPaused, reason) = config.EvaluateCanRun(gpu);
         var presets = ComputePresetCatalog.All.Select(p => new
         {

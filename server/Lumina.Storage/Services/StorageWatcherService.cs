@@ -8,6 +8,7 @@ namespace Lumina.Storage.Services;
 /// <summary>
 /// Watches all configured ShareRoots locally using FileSystemWatcher and records
 /// video file events in a monotonic sequence buffer so Lumina.Server can auto-scan remote libraries.
+/// Event-driven on ShareRoots changes so idle HDDs aren't polled every 5s.
 /// </summary>
 public class StorageWatcherService(
     StorageConfigService config,
@@ -16,6 +17,7 @@ public class StorageWatcherService(
 {
     private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<StorageFileChangeDto> _events = new();
+    private readonly SemaphoreSlim _signal = new(0, 1);
     private long _seq;
 
     public long LatestSeq => Interlocked.Read(ref _seq);
@@ -32,27 +34,41 @@ public class StorageWatcherService(
     public List<StorageFileChangeDto> GetRecentEvents(int max = 25) =>
         _events.OrderByDescending(e => e.Seq).Take(max).ToList();
 
+    private void OnShareRootsChanged()
+    {
+        try { if (_signal.CurrentCount == 0) _signal.Release(); }
+        catch (SemaphoreFullException) { }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        config.ShareRootsChanged += OnShareRootsChanged;
+        try
         {
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                SyncWatchers();
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "Storage watcher sync error");
-            }
+                try
+                {
+                    SyncWatchers();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Storage watcher sync error");
+                }
 
-            try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
-            catch (OperationCanceledException) { break; }
+                try { await _signal.WaitAsync(TimeSpan.FromMinutes(5), stoppingToken); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+        finally
+        {
+            config.ShareRootsChanged -= OnShareRootsChanged;
         }
     }
 
     private void SyncWatchers()
     {
-        var roots = config.GetShareRootDtos();
+        var roots = config.GetShareRootEntries();
         var activeIds = roots.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         foreach (var stale in _watchers.Keys.Where(id => !activeIds.Contains(id)).ToList())
@@ -60,12 +76,12 @@ public class StorageWatcherService(
             if (_watchers.TryRemove(stale, out var w)) w.Dispose();
         }
 
-        foreach (var root in roots)
+        foreach (var (id, path) in roots)
         {
-            if (_watchers.ContainsKey(root.Id) || !Directory.Exists(root.Path)) continue;
+            if (_watchers.ContainsKey(id) || !Directory.Exists(path)) continue;
             try
             {
-                var fsw = new FileSystemWatcher(root.Path)
+                var fsw = new FileSystemWatcher(path)
                 {
                     IncludeSubdirectories = true,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.CreationTime,
@@ -78,7 +94,7 @@ public class StorageWatcherService(
                         return;
 
                     var nextSeq = Interlocked.Increment(ref _seq);
-                    var dto = new StorageFileChangeDto(nextSeq, root.Path, fullPath, eventType, DateTime.UtcNow);
+                    var dto = new StorageFileChangeDto(nextSeq, path, fullPath, eventType, DateTime.UtcNow);
                     _events.Enqueue(dto);
                     while (_events.Count > 500 && _events.TryDequeue(out _)) { }
                     _ = hub.Clients.All.SendAsync("StorageEvent", dto);
@@ -87,11 +103,11 @@ public class StorageWatcherService(
                 fsw.Created += (_, e) => Record(e.FullPath, "Created");
                 fsw.Renamed += (_, e) => Record(e.FullPath, "Renamed");
                 fsw.Deleted += (_, e) => Record(e.FullPath, "Deleted");
-                _watchers[root.Id] = fsw;
+                _watchers[id] = fsw;
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "Could not watch share root {Path}", root.Path);
+                logger.LogDebug(ex, "Could not watch share root {Path}", path);
             }
         }
     }

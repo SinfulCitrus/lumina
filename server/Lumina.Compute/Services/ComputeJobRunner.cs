@@ -16,6 +16,7 @@ public sealed class TrackedComputeJob
     public ComputeUpscaleProgressDto Latest { get; set; }
     public string? OutputFilePath { get; set; }
     public CancellationTokenSource Cts { get; } = new();
+    public DateTime? CompletedAtUtc { get; set; }
 
     public TrackedComputeJob(Guid jobId, string title, string presetId, bool isStandalone)
     {
@@ -73,15 +74,28 @@ public class ComputeJobRunner(
     {
         if (_jobs.TryGetValue(jobId, out var job))
         {
-            job.Cts.Cancel();
+            try { job.Cts.Cancel(); }
+            catch (ObjectDisposedException) { }
             job.Latest = job.Latest with { Status = "Cancelled", Stage = "Cancelled" };
+            job.CompletedAtUtc ??= DateTime.UtcNow;
             return true;
         }
         return false;
     }
 
+    private void PruneOldJobs()
+    {
+        var cutoff = DateTime.UtcNow.AddHours(-1);
+        foreach (var kv in _jobs)
+        {
+            if (kv.Value.CompletedAtUtc is { } doneAt && doneAt < cutoff)
+                _jobs.TryRemove(kv.Key, out _);
+        }
+    }
+
     public ComputeUpscaleProgressDto EnqueueRemoteJob(ComputeUpscaleJobRequest req)
     {
+        PruneOldJobs();
         var tracked = new TrackedComputeJob(req.JobId, $"Remote Job {req.JobId.ToString("N")[..6]}", req.PresetId, isStandalone: false);
         _jobs[req.JobId] = tracked;
 
@@ -92,6 +106,7 @@ public class ComputeJobRunner(
 
     public ComputeUpscaleProgressDto EnqueueStandaloneJob(Guid jobId, string title, string presetId, string localInputPath, double durationSec, int width, int height, double fps)
     {
+        PruneOldJobs();
         var tracked = new TrackedComputeJob(jobId, title, presetId, isStandalone: true);
         _jobs[jobId] = tracked;
 
@@ -117,7 +132,7 @@ public class ComputeJobRunner(
             }
             else
             {
-                try { await _signal.WaitAsync(TimeSpan.FromSeconds(2), stoppingToken); }
+                try { await _signal.WaitAsync(stoppingToken); }
                 catch (OperationCanceledException) { break; }
             }
         }
@@ -219,6 +234,8 @@ public class ComputeJobRunner(
             {
                 try { if (Directory.Exists(jobWorkDir)) Directory.Delete(jobWorkDir, recursive: true); } catch { }
             }
+            tracked.CompletedAtUtc ??= DateTime.UtcNow;
+            tracked.Cts.Dispose();
         }
     }
 
@@ -229,6 +246,8 @@ public class ComputeJobRunner(
         if (preset is null)
         {
             tracked.Latest = tracked.Latest with { Status = "Failed", Stage = "Failed", ErrorMessage = "Unknown preset" };
+            tracked.CompletedAtUtc = DateTime.UtcNow;
+            tracked.Cts.Dispose();
             return;
         }
 
@@ -276,6 +295,8 @@ public class ComputeJobRunner(
         finally
         {
             try { if (File.Exists(inputPath)) File.Delete(inputPath); } catch { }
+            tracked.CompletedAtUtc ??= DateTime.UtcNow;
+            tracked.Cts.Dispose();
         }
     }
 
